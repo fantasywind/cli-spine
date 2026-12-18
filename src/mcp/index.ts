@@ -1,6 +1,7 @@
 import type { Readable, Writable } from 'node:stream';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
+import { FORBIDDEN_KEYS } from '../command/rules.js';
 import { invokeCommand, type CommandDefinition, type CommandInput, type Middleware } from '../command/index.js';
 import { CliError, resolveError, type ResolvedErrorMap } from '../errors/index.js';
 import { createMessages, createTranslator, type Messages, type Translator } from '../i18n/index.js';
@@ -34,6 +35,10 @@ const isPlainObject = (data: unknown): data is Record<string, unknown> => {
 };
 
 const asObject = (data: unknown): Record<string, unknown> => (isPlainObject(data) ? data : { result: data ?? null });
+
+/** Drops top-level keys that would reach the prototype chain, before middleware or validation see them. */
+const withoutForbiddenKeys = (args: Readonly<Record<string, unknown>>): CommandInput =>
+  Object.fromEntries(Object.entries(args).filter(([key]) => !FORBIDDEN_KEYS.has(key)));
 
 const unavailable = (translator: Translator, cause: unknown): CliError =>
   new CliError('MCP_UNAVAILABLE', translator.t('mcp.unavailable'), { cause });
@@ -121,7 +126,7 @@ export const createMcpServer = async <Ctx>(options: CreateMcpServerOptions<Ctx>)
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const command = byName.get(request.params.name);
     if (command === undefined) throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${request.params.name}`);
-    return call(command, request.params.arguments ?? {});
+    return call(command, withoutForbiddenKeys(request.params.arguments ?? {}));
   });
   return server;
 };

@@ -292,3 +292,17 @@ describe('startMcpStdio', () => {
     expect(stderr).toContain('DEBUG-NOISE');
   }, 30_000);
 });
+
+describe('forbidden argument keys', () => {
+  it('are dropped before middleware and validation see them', async () => {
+    const seen: Record<string, unknown>[] = [];
+    const client = await connect(base({ middleware: [async (call, next) => (seen.push({ ...call.input }), next())] }));
+    const args = JSON.parse('{"id":"x","__proto__":{"p":1},"constructor":"c","prototype":"p"}') as Record<
+      string,
+      unknown
+    >;
+    const result = await client.callTool({ name: 'acme_doc_show', arguments: args });
+    expect(result.isError).not.toBe(true);
+    expect(seen.map((input) => Object.keys(input))).toEqual([['id']]);
+  });
+});
