@@ -412,7 +412,8 @@ runCli<Ctx, Env = undefined>(argv: readonly string[], options: {
 - 比對：最長路徑優先、別名路徑等價。`<cli> help [path]` 與 `<cli> <cmd> --help` 直接輸出 help，不呼叫任何解析器；`<cli> <group>` 輸出群組 help；沒有指令詞時輸出 root help。help 輸出到 `OutputSpec.helpStream`。
 - 明示 `--help` 時刻意寬容，不檢查其餘 token（方便在打到一半的指令後補 `--help`）。
 - 其餘不執行指令的路徑（root help、群組 help、`help <path>`、`--version`）嚴格檢查其餘 token：未知旗標、無效的 `--output`、多餘參數、孤立的 `--` 一律 `USAGE`；這些路徑不接受 `--yes`，印 help 時不接受 `--version`。`--help` 優先於 `--version`。
-- `<cli> <cmd> --version`：先以該指令的規則嚴格檢查剩餘 token（不呼叫 `parseInput`），再印版本。`<cli> <group> --version` → `USAGE`。
+- `<cli> <cmd> --version`：先以該指令的規則嚴格檢查剩餘 token（不呼叫 `parseInput`），再印版本；不接受 `--yes` 與孤立的 `--`。有 `parseInput` 的指令，未宣告的旗標無法驗證（解析器不執行）而放行；已宣告旗標照常驗證，多餘的位置參數與 `--` 之後的 token 一律 `USAGE`。`<cli> <group> --version` → `USAGE`。
+- `<cli> help <cmd> …` 不算明示 `--help`：多餘參數、`--`、`--yes`、`--version`、未知旗標一律 `USAGE`，規則同 `help <group>`。
 - help 與 version 的偵測使用指令自己的欄位掃描，所以 `--query -h` 的 `-h` 是 `--query` 的值。有 `parseInput` 的指令，其欄位旗標連同值原樣交給 `parseInput`，不被全域旗標截走。
 - 指令前的內建開關可寫成 `--help=true`、`--no-yes` 等形式。
 - 已知限制：第一輪掃描不知道指令會遮蔽哪些全域旗標，所以夾在指令詞之間的旗標一律依全域旗標的型別跳過。指令以 `shadowGlobals` 改變某旗標的型別時，把該旗標放在完整指令路徑之後。
