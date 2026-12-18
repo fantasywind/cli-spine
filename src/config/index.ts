@@ -1,0 +1,63 @@
+import { CliError } from '../errors/index.js';
+import { createMessages, createTranslator, type Translator } from '../i18n/index.js';
+import { withDirLock, type LockOptions } from '../lock/index.js';
+import type { StorageBackend } from '../storage/index.js';
+
+export interface ConfigStoreOptions<T extends object> {
+  readonly storage: StorageBackend;
+  /** Storage key; default `config`. */
+  readonly key?: string;
+  /** Turn the parsed document into settings; throw when it is not shaped as one. */
+  readonly validate: (raw: unknown) => T;
+  readonly defaults: T;
+  /** `throw` (default): a broken file is `CONFIG_CORRUPT`; `empty`: use the defaults. */
+  readonly onCorrupt?: 'throw' | 'empty';
+  readonly lock?: LockOptions;
+  readonly translator?: Translator;
+}
+
+const defaultTranslator = createTranslator('cli', createMessages('en'));
+
+/** Non-secret settings in one private document, changed by read-modify-write under a lock. */
+export class ConfigStore<T extends object> {
+  private readonly options: ConfigStoreOptions<T>;
+  private readonly key: string;
+  private readonly translator: Translator;
+
+  constructor(options: ConfigStoreOptions<T>) {
+    this.options = options;
+    this.key = options.key ?? 'config';
+    this.translator = options.translator ?? defaultTranslator;
+  }
+
+  get location(): string {
+    return this.options.storage.describe(this.key);
+  }
+
+  async read(): Promise<T> {
+    const text = await this.options.storage.read(this.key);
+    if (text === null) return this.options.defaults;
+    try {
+      return this.options.validate(JSON.parse(text) as unknown);
+    } catch (error) {
+      if (this.options.onCorrupt === 'empty') return this.options.defaults;
+      throw new CliError('CONFIG_CORRUPT', this.translator.t('config.corrupt', { location: this.location }), {
+        cause: error,
+        details: { location: this.location },
+      });
+    }
+  }
+
+  /** Apply `change` to the current settings and save the result, under the lock. */
+  async update(change: (current: T) => T): Promise<T> {
+    return withDirLock(
+      this.options.storage.lock(this.key),
+      async () => {
+        const next = change(await this.read());
+        await this.options.storage.write(this.key, `${JSON.stringify(next, null, 2)}\n`);
+        return next;
+      },
+      { ...this.options.lock, translator: this.options.lock?.translator ?? this.translator },
+    );
+  }
+}
