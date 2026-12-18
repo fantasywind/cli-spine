@@ -108,7 +108,7 @@ describe('redaction', () => {
   });
 
   it('leaves ordinary @ signs alone and masks empty user names', () => {
-    expect(redactText('https://example.com?email=a@b.com')).toBe('https://example.com?email=a@b.com');
+    expect(redactText('https://example.com?email=a@example.com')).toBe('https://example.com?email=a@example.com');
     expect(redactText('https://:secret@example.com/x')).toBe('https://[redacted]@example.com/x');
     expect(redactText('?api_key=k1&secret=s1')).toBe('?api_key=[redacted]&secret=[redacted]');
   });
