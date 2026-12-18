@@ -131,10 +131,12 @@ export const usageError = (message: string, details?: Readonly<Record<string, un
 
 const SECRET_KEY =
   /token|secret|password|passwd|authorization|cookie|verifier|auth(orization)?[-_]?code|credential|api[-_]?key|private[-_]?key/i;
-const BEARER = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;
-const URL_USERINFO = /([a-z][a-z0-9+.-]*:\/\/)[^/\s@?#]+@/gi;
+const BEARER = /\b(Bearer|Basic)[ \t]+"?[^\s"',;)]+"?/gi;
+// Up to the last `@` of the authority, so a password with an `@` in it is covered.
+const URL_USERINFO = /((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/)[^/\\\s?#"']+@/gi;
+// `code` and `state` only after `?`, `&` or `#`; the rest also at the start of form-encoded text.
 const SECRET_PARAM =
-  /([?&#](?:code|state|[a-z_]*token|client_secret|code_verifier|password|api[-_]?key|secret)=)[^&#\s"']*/gi;
+  /((?:[?&#]|&amp;)(?:code|state)=|(?:^|[?&#\s]|&amp;)(?:[a-z0-9_-]*token|client[-_]?secret|code[-_]?verifier|auth(?:orization)?[-_]?code|(?:x[-_])?api[-_]?key|[a-z0-9_-]*secret|password)=)[^&#\s"']*/gim;
 const MAX_DEPTH = 8;
 
 /** Mask bearer and basic credentials, URL userinfo and secret query parameters inside free text. */
@@ -154,7 +156,7 @@ const redactValue = (value: unknown, depth: number, seen: WeakSet<object>): unkn
     ? value.map((item) => redactValue(item, depth + 1, seen))
     : Object.fromEntries(
         Object.entries(value).map(([key, inner]) => [
-          key,
+          redactText(key),
           SECRET_KEY.test(key) ? '[redacted]' : redactValue(inner, depth + 1, seen),
         ]),
       );

@@ -127,3 +127,26 @@ describe('redaction', () => {
     expect(resolved.details).toEqual({ token: '[redacted]' });
   });
 });
+
+describe('redaction: round-4 cases', () => {
+  it.each([
+    ['https://alice@corp.com:Secret123@proxy:8080/x', 'https://[redacted]@proxy:8080/x'],
+    ['https://user:p@ss@host/', 'https://[redacted]@host/'],
+    ['?access-token=a1&oauth2_token=b2', '?access-token=[redacted]&oauth2_token=[redacted]'],
+    ['refresh_token=r1&grant_type=refresh_token', 'refresh_token=[redacted]&grant_type=refresh_token'],
+    [
+      'x-api-key=k&client-secret=s&code-verifier=v',
+      'x-api-key=[redacted]&client-secret=[redacted]&code-verifier=[redacted]',
+    ],
+    ['a=1&amp;state=s', 'a=1&amp;state=[redacted]'],
+    ['Authorization: Bearer "quoted"', 'Authorization: Bearer [redacted]'],
+    ['Bearer abc:def|ghi', 'Bearer [redacted]'],
+    ['code=ENOENT', 'code=ENOENT'],
+  ])('%s', (input, expected) => {
+    expect(redactText(input)).toBe(expected);
+  });
+
+  it('masks secrets in keys too', () => {
+    expect(redact({ 'https://u:p@host': 'failed' })).toEqual({ 'https://[redacted]@host': 'failed' });
+  });
+});
