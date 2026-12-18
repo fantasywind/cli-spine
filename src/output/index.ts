@@ -123,6 +123,14 @@ export const sanitizeCell = (text: string): string =>
     .replace(/[\t\n]/g, ' ')
     .replace(CONTROL, '');
 
+/** Like {@link sanitizeCell} but keeps line breaks: for multi-line text such as help. */
+export const sanitizeText = (text: string): string =>
+  text
+    .replace(ANSI, '')
+    .split('\n')
+    .map((part) => part.replace(/\t/g, ' ').replace(CONTROL, ''))
+    .join('\n');
+
 export interface Column<Row> {
   readonly title: string;
   readonly value: (row: Row) => string;
@@ -246,7 +254,8 @@ export const createOutput = (
     },
     note,
     help: (text) => {
-      (spec.helpStream === 'stdout' ? streams.stdout : streams.stderr).write(line(text));
+      // Help may carry text from a remote command list: no terminal escapes.
+      (spec.helpStream === 'stdout' ? streams.stdout : streams.stderr).write(line(sanitizeText(text)));
     },
     error: (error, map) => {
       const resolved = resolveError(error, map);

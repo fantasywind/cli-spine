@@ -105,3 +105,17 @@ describe('createOutput', () => {
     expect(text.err).toEqual(['Error [ERROR] boom\n']);
   });
 });
+
+describe('help sanitising', () => {
+  it('strips escapes but keeps lines', () => {
+    const err: string[] = [];
+    const output = createOutput(
+      { stdout: { write: () => undefined }, stderr: { write: (c: string) => err.push(c) } },
+      { defaultFormat: 'table', jsonIndent: 'never', helpStream: 'stderr', errorFormat: 'auto' },
+      'table',
+      createTranslator('demo', createMessages('en')),
+    );
+    output.help('a\u001b]8;;https://evil\u0007link\u001b]8;;\u0007\n\u001b[31mb\u001b[0m');
+    expect(err).toEqual(['alink\nb\n']);
+  });
+});
