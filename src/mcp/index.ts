@@ -134,15 +134,15 @@ export interface StartMcpStdioOptions {
  * and `debug` are redirected to stderr from here on.
  */
 export const startMcpStdio = async (server: Server, options: StartMcpStdioOptions = {}): Promise<void> => {
+  const translator = createTranslator('cli', options.messages ?? createMessages('en'));
+  const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js').catch((cause: unknown) => {
+    throw unavailable(translator, cause);
+  });
   const toStderr = (...args: readonly unknown[]): void => {
     console.error(...args);
   };
   console.log = toStderr;
   console.info = toStderr;
   console.debug = toStderr;
-  const translator = createTranslator('cli', options.messages ?? createMessages('en'));
-  const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js').catch((cause: unknown) => {
-    throw unavailable(translator, cause);
-  });
   await server.connect(new StdioServerTransport(options.stdin, options.stdout));
 };
