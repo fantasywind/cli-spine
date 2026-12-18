@@ -14,7 +14,15 @@ import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runWorker } from '../../test/support/spawn.js';
-import { holdsLock, readLockOwner, reclaimStaleLock, resolveLockOptions, withDirLock, type LockRef } from './index.js';
+import {
+  holdsLock,
+  isLockStillOwned,
+  readLockOwner,
+  reclaimStaleLock,
+  resolveLockOptions,
+  withDirLock,
+  type LockRef,
+} from './index.js';
 
 let root: string;
 beforeEach(() => {
@@ -150,6 +158,8 @@ describe('stale takeover', () => {
     });
     expect(result).toBe(false);
     expect(readLockOwner(lock.dir).token).toBe('newer');
+    // The owner of the lock that was moved aside by mistake will see it as lost.
+    expect(existsSync(join(lock.dir, 'disturbed'))).toBe(true);
   });
 
   it('in mkdir mode, never claims a directory whose owner file appeared under it', async () => {
@@ -333,4 +343,45 @@ describe('lock edge cases', () => {
       }
     },
   );
+});
+
+describe('reclaim guard and disturbed locks', () => {
+  it('a holder whose lock was moved aside and put back writes nothing and reports LOCK_LOST', async () => {
+    const lock = ref();
+    const caught = await withDirLock(lock, async () => {
+      writeFileSync(join(lock.dir, 'disturbed'), '1');
+      expect(isLockStillOwned(lock.dir)).toBe(false);
+      return 'done';
+    }).catch((error: unknown) => error);
+    expect(caught).toMatchObject({ code: 'LOCK_LOST' });
+  });
+
+  it('only one reclaimer at a time: a fresh guard defers, a stale guard is cleared', () => {
+    const lock = ref();
+    plantLock(lock.dir, { pid: deadPid(), token: 'dead', host: hostname() });
+    mkdirSync(`${lock.dir}.reclaim`);
+    expect(reclaimStaleLock(lock.dir, 60_000)).toBe(false);
+    expect(readLockOwner(lock.dir).token).toBe('dead');
+    const old = new Date(Date.now() - 10_000);
+    utimesSync(`${lock.dir}.reclaim`, old, old);
+    expect(reclaimStaleLock(lock.dir, 60_000)).toBe(false);
+    expect(existsSync(`${lock.dir}.reclaim`)).toBe(false);
+    expect(reclaimStaleLock(lock.dir, 60_000)).toBe(true);
+    expect(existsSync(lock.dir)).toBe(false);
+  });
+
+  it('owner.json and a pid file naming different processes: the lock waits for age, not death', () => {
+    const lock = ref('mixed.lock', 'mkdir');
+    plantLock(lock.dir, { pid: deadPid(), token: 'mine', host: hostname() }, 0, process.ppid);
+    expect(readLockOwner(lock.dir).pid).toBeNull();
+    expect(reclaimStaleLock(lock.dir, 60_000)).toBe(false);
+    expect(existsSync(lock.dir)).toBe(true);
+  });
+
+  it('leaves no guard behind after taking and releasing', async () => {
+    const lock = ref();
+    await withDirLock(lock, async () => undefined);
+    expect(existsSync(`${lock.dir}.reclaim`)).toBe(false);
+    expect(existsSync(lock.dir)).toBe(false);
+  });
 });

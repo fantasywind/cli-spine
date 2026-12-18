@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  existsSync,
   closeSync,
   mkdirSync,
   mkdtempSync,
@@ -10,7 +11,6 @@ import {
   statSync,
   utimesSync,
   writeFileSync,
-  writeSync,
 } from 'node:fs';
 import { hostname } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -130,8 +130,12 @@ export const readLockOwner = (lockDir: string): LockOwner => {
     const parsed: unknown = JSON.parse(readFileSync(join(lockDir, LOCK_OWNER_FILE), 'utf8'));
     const record = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {};
     const { pid, token, host } = record;
+    // A `pid` file that names someone else means owner.json may have been
+    // written into another program's lock: trust neither pid, only age.
+    const legacy = readPidFile(lockDir);
+    const own = validPid(pid);
     return {
-      pid: validPid(pid),
+      pid: legacy !== null && own !== null && legacy !== own ? null : own,
       token: typeof token === 'string' && token.length > 0 ? token : null,
       host: typeof host === 'string' && host.length > 0 ? host : null,
     };
@@ -154,13 +158,24 @@ type LockIdentity = string;
 
 const identityOf = (path: string): LockIdentity | null => {
   try {
-    const stat = statSync(path);
-    const token = readLockOwner(path).token;
-    return `${token === null ? 'no-token' : `t:${token}`}:${stat.dev}:${stat.ino}`;
+    const stat = statSync(path, { bigint: true });
+    const owner = readLockOwner(path);
+    // Without a token (an older program's lock) the pid tells reused inodes apart.
+    const who = owner.token === null ? `no-token:${readPidFile(path) ?? owner.pid ?? '?'}` : `t:${owner.token}`;
+    return `${who}:${stat.dev}:${stat.ino}`;
   } catch {
     return null;
   }
 };
+
+/** Left in a lock that was moved aside by mistake and put back: its owner must treat it as lost. */
+export const LOCK_DISTURBED_FILE = 'disturbed';
+
+const isDisturbed = (lockDir: string): boolean => existsSync(join(lockDir, LOCK_DISTURBED_FILE));
+
+/** The lock at `lockDir` is still the one `identity` names, and nobody moved it meanwhile. */
+const stillMine = (lockDir: string, identity: LockIdentity): boolean =>
+  identityOf(lockDir) === identity && !isDisturbed(lockDir);
 
 const processAlive = (pid: number): boolean => {
   try {
@@ -216,19 +231,34 @@ const tryCreateMkdir = (lockDir: string, hooks: LockTestHooks): Owned | null => 
     throw error;
   }
   hooks.afterMkdir?.();
+  const made = inodeOf(lockDir);
   const token = randomUUID();
   // Both files with `wx`, pid first: an older program's lock (a bare `pid`)
   // or a tombstone put back over the directory just made already holds one of
   // them, so the claim fails without touching the other owner's files. The
   // directory is never removed here: it may be someone else's now.
   const created =
+    made !== null &&
     writeExclusive(join(lockDir, LEGACY_PID_FILE), String(process.pid)) &&
+    // Still the directory made above, with our pid: narrows the window in
+    // which owner.json could land in a successor's lock.
+    inodeOf(lockDir) === made &&
+    readPidFile(lockDir) === process.pid &&
     writeExclusive(join(lockDir, LOCK_OWNER_FILE), ownerJson(token));
   if (!created) return null;
   const identity = identityOf(lockDir);
   const owner = readLockOwner(lockDir);
   if (identity === null || owner.token !== token || readPidFile(lockDir) !== process.pid) return null;
   return { identity, token };
+};
+
+const inodeOf = (path: string): string | null => {
+  try {
+    const stat = statSync(path, { bigint: true });
+    return `${stat.dev}:${stat.ino}`;
+  } catch {
+    return null;
+  }
 };
 
 const writeExclusive = (file: string, data: string): boolean => {
@@ -241,7 +271,7 @@ const writeExclusive = (file: string, data: string): boolean => {
     throw error;
   }
   try {
-    writeSync(fd, data);
+    writeFileSync(fd, data, 'utf8');
   } finally {
     closeSync(fd);
   }
@@ -262,24 +292,80 @@ type RemoveResult = 'removed' | 'missing' | 'mismatch' | 'error';
 
 /**
  * Move the lock aside and delete it, but only while it is still the
- * directory `expected` names. Anything else moved by mistake is put back and
- * never deleted.
+ * directory `expected` names (and, if given, `confirm` still holds for it).
+ * Anything else moved by mistake is marked as disturbed, put back and never
+ * deleted.
  */
-const removeIfStill = (lockDir: string, expected: LockIdentity): RemoveResult => {
+const removeIfStill = (
+  lockDir: string,
+  expected: LockIdentity,
+  confirm: (tomb: string) => boolean = (): boolean => true,
+): RemoveResult => {
   const tomb = tombFor(lockDir);
   try {
     renameSync(lockDir, tomb);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'error';
   }
-  if (identityOf(tomb) === expected) {
-    rmSync(tomb, { recursive: true, force: true });
-    return 'removed';
+  try {
+    if (identityOf(tomb) === expected && confirm(tomb)) {
+      rmSync(tomb, { recursive: true, force: true });
+      return 'removed';
+    }
+    // Someone else's lock. Ours (with a token) learn they were disturbed;
+    // an older program's lock is left as it was, so its rmdir still works.
+    if (readLockOwner(tomb).token !== null) writeExclusive(join(tomb, LOCK_DISTURBED_FILE), String(process.pid));
+    // Put it back; if the path is taken meanwhile, leave the tombstone rather
+    // than delete someone's lock.
+    moveUnlessTaken(tomb, lockDir);
+    return 'mismatch';
+  } catch {
+    return 'error';
   }
-  // A newer owner's lock: put it back; if the path is taken meanwhile, leave
-  // the tombstone in place rather than delete someone's lock.
-  moveUnlessTaken(tomb, lockDir);
-  return 'mismatch';
+};
+
+/**
+ * A short lock beside the real one that makes "judge stale, move aside,
+ * delete" one step among the programs of this library, so two of them never
+ * remove locks concurrently. Held for a few system calls; one left behind by
+ * a crash is cleared once older than `guardStaleMs`.
+ */
+const guardStaleMsOf = (staleMs: number): number => Math.min(5_000, Math.max(250, Math.floor(staleMs / 4)));
+
+const tryGuard = (lockDir: string, staleMs: number): (() => void) | null => {
+  const guard = `${lockDir}.reclaim`;
+  try {
+    mkdirSync(guard, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return null;
+    try {
+      if (Date.now() - statSync(guard).mtimeMs > guardStaleMsOf(staleMs))
+        rmSync(guard, { recursive: true, force: true });
+    } catch {
+      // Gone already.
+    }
+    return null;
+  }
+  return (): void => {
+    try {
+      rmSync(guard, { recursive: true, force: true });
+    } catch {
+      // Cleared as stale by someone else.
+    }
+  };
+};
+
+const isStale = (lockDir: string, staleMs: number): boolean => {
+  let ageMs: number;
+  try {
+    ageMs = Date.now() - statSync(lockDir).mtimeMs;
+  } catch {
+    return false;
+  }
+  const owner = readLockOwner(lockDir);
+  const local = owner.host === null || owner.host === hostname();
+  const dead = local && owner.pid !== null && owner.pid !== process.pid && !processAlive(owner.pid);
+  return dead || ageMs > staleMs;
 };
 
 /**
@@ -287,24 +373,22 @@ const removeIfStill = (lockDir: string, expected: LockIdentity): RemoveResult =>
  * than `staleMs`. Returns whether acquiring may be retried at once.
  */
 export const reclaimStaleLock = (lockDir: string, staleMs: number, hooks: LockTestHooks = {}): boolean => {
-  const judged = identityOf(lockDir);
-  if (judged === null) return true;
-  let ageMs: number;
+  if (identityOf(lockDir) === null) return true;
+  if (!isStale(lockDir, staleMs)) return false;
+  const releaseGuard = tryGuard(lockDir, staleMs);
+  if (releaseGuard === null) return false;
   try {
-    ageMs = Date.now() - statSync(lockDir).mtimeMs;
-  } catch {
-    return true;
+    // Judged again under the guard: another reclaimer may have finished meanwhile.
+    const judged = identityOf(lockDir);
+    if (judged === null) return true;
+    if (!isStale(lockDir, staleMs)) return false;
+    hooks.afterJudged?.();
+    // Deleted only if the directory moved aside is still the judged one and still stale.
+    const removed = removeIfStill(lockDir, judged, (tomb) => isStale(tomb, staleMs));
+    return removed === 'removed' || removed === 'missing';
+  } finally {
+    releaseGuard();
   }
-  const owner = readLockOwner(lockDir);
-  const local = owner.host === null || owner.host === hostname();
-  const dead = local && owner.pid !== null && owner.pid !== process.pid && !processAlive(owner.pid);
-  if (!dead && ageMs <= staleMs) return false;
-  // Age and owner may have been read from a directory that replaced the one
-  // `judged` names; removeIfStill only ever deletes `judged` itself.
-  if (identityOf(lockDir) !== judged) return true;
-  hooks.afterJudged?.();
-  const removed = removeIfStill(lockDir, judged);
-  return removed === 'removed' || removed === 'missing';
 };
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -349,7 +433,9 @@ export const isLockStillOwned = (lockDir: string): boolean => {
   const state = sharedState();
   const dir = normalizeLockRef({ dir: lockDir, mode: 'staged' }).dir;
   const token = state.flowLocks.getStore()?.get(dir);
-  return token !== undefined && state.heldLocks.get(dir) === token && readLockOwner(dir).token === token;
+  return (
+    token !== undefined && state.heldLocks.get(dir) === token && readLockOwner(dir).token === token && !isDisturbed(dir)
+  );
 };
 
 /** Whether the current async flow holds `lockDir` right now. */
@@ -389,7 +475,7 @@ export const withDirLock = async <T>(input: LockRef, work: () => Promise<T>, opt
   const startedAt = Date.now();
   let lost = false;
   const heartbeat = setInterval(() => {
-    if (identityOf(ref.dir) !== owned.identity) {
+    if (!stillMine(ref.dir, owned.identity)) {
       lost = true;
       clearInterval(heartbeat);
       return;
@@ -406,23 +492,31 @@ export const withDirLock = async <T>(input: LockRef, work: () => Promise<T>, opt
     }
   }, resolved.heartbeatMs);
   heartbeat.unref();
-  const release = (): void => {
+  const release = async (): Promise<void> => {
     clearInterval(heartbeat);
     if (state.heldLocks.get(ref.dir) === owned.token) state.heldLocks.delete(ref.dir);
-    if (identityOf(ref.dir) !== owned.identity || removeIfStill(ref.dir, owned.identity) !== 'removed') lost = true;
+    // Under the guard when it can be had soon, so no reclaimer moves our
+    // successor's lock while we remove ours.
+    const until = Date.now() + guardStaleMsOf(resolved.staleMs);
+    let releaseGuard = tryGuard(ref.dir, resolved.staleMs);
+    while (releaseGuard === null && Date.now() < until) {
+      await sleep(Math.min(10, resolved.pollMs || 10));
+      releaseGuard = tryGuard(ref.dir, resolved.staleMs);
+    }
+    try {
+      if (!stillMine(ref.dir, owned.identity) || removeIfStill(ref.dir, owned.identity) !== 'removed') lost = true;
+    } finally {
+      releaseGuard?.();
+    }
   };
   let result: T;
   try {
     result = await state.flowLocks.run(new Map([...flow, [ref.dir, owned.token]]), work);
   } catch (error) {
-    try {
-      release();
-    } catch {
-      // Keep `work`'s own error.
-    }
+    await release().catch(() => undefined);
     throw error;
   }
-  release();
+  await release();
   if (lost) {
     throw new CliError('LOCK_LOST', resolved.translator.t('lock.lost', { location: ref.dir }), {
       details: { location: ref.dir },
