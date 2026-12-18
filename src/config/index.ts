@@ -1,6 +1,6 @@
 import { CliError } from '../errors/index.js';
 import { createMessages, createTranslator, type Translator } from '../i18n/index.js';
-import { withDirLock, type LockOptions } from '../lock/index.js';
+import { isLockStillOwned, withDirLock, type LockOptions } from '../lock/index.js';
 import type { StorageBackend } from '../storage/index.js';
 
 export interface ConfigStoreOptions<T extends object> {
@@ -50,10 +50,16 @@ export class ConfigStore<T extends object> {
 
   /** Apply `change` to the current settings and save the result, under the lock. */
   async update(change: (current: T) => T): Promise<T> {
+    const lock = this.options.storage.lock(this.key);
     return withDirLock(
-      this.options.storage.lock(this.key),
+      lock,
       async () => {
         const next = change(await this.read());
+        if (!isLockStillOwned(lock.dir)) {
+          throw new CliError('LOCK_LOST', this.translator.t('lock.lost', { location: lock.dir }), {
+            details: { location: lock.dir },
+          });
+        }
         await this.options.storage.write(this.key, `${JSON.stringify(next, null, 2)}\n`);
         return next;
       },
