@@ -1,0 +1,147 @@
+import { createMessages, createTranslator } from '../i18n/index.js';
+import type {
+  ArgSpec,
+  FieldInfo,
+  FieldType,
+  IssueTranslator,
+  JsonObjectSchema,
+  JsonSchemaProperty,
+  ValidationResult,
+} from './types.js';
+
+const ENGLISH: IssueTranslator = createTranslator('cli', createMessages('en'));
+
+/** kebab-case flag name for a property name. */
+export const kebab = (key: string): string =>
+  key.replace(/[A-Z]/g, (char) => `-${char.toLowerCase()}`).replace(/_/g, '-');
+
+export const missingIssue = (field: string, translator: IssueTranslator = ENGLISH): string =>
+  translator.t('usage.missingRequired', { field });
+
+export const invalidIssue = (field: string, issue: string, translator: IssueTranslator = ENGLISH): string =>
+  translator.t('usage.invalidInput', { field, issue });
+
+const nonNull = (variants: readonly JsonSchemaProperty[]): readonly JsonSchemaProperty[] =>
+  variants.filter((variant) => variant.type !== 'null' && !(variant.const === null));
+
+const typeOfProperty = (property: JsonSchemaProperty): FieldType => {
+  const variants = nonNull(property.anyOf ?? property.oneOf ?? []);
+  if (property.anyOf !== undefined || property.oneOf !== undefined) {
+    const only = variants.length === 1 ? variants[0] : undefined;
+    if (only !== undefined) return typeOfProperty(only);
+    return variants.length > 0 && variants.every((variant) => typeOfProperty(variant) === 'string') ? 'string' : 'json';
+  }
+  const type = Array.isArray(property.type)
+    ? nonNull(property.type.map((name) => ({ type: name }))).map((entry) => entry.type)
+    : [property.type];
+  const only = type.length === 1 ? type[0] : undefined;
+  switch (only) {
+    case 'string':
+    case 'number':
+    case 'integer':
+    case 'boolean':
+      return only;
+    case 'array':
+      return property.items !== undefined && typeOfProperty(property.items) === 'string' ? 'string[]' : 'json';
+    case undefined:
+      if (property.enum !== undefined)
+        return property.enum.every((value) => typeof value === 'string') ? 'string' : 'json';
+      return typeof property.const === 'string' ? 'string' : 'json';
+    default:
+      return 'json';
+  }
+};
+
+const enumOf = (property: JsonSchemaProperty): readonly string[] | null => {
+  const source = property.type === 'array' && property.items !== undefined ? property.items : property;
+  const values = source.enum ?? (typeof source.const === 'string' ? [source.const] : undefined);
+  return values !== undefined && values.length > 0 && values.every((value) => typeof value === 'string')
+    ? (values as readonly string[])
+    : null;
+};
+
+export interface FieldOptions {
+  /** One-letter flags by property name. */
+  readonly shorts?: Readonly<Record<string, string>>;
+}
+
+/** Fields of an object JSON Schema, in property order. */
+export const fieldsFromJsonSchema = (schema: JsonObjectSchema, options: FieldOptions = {}): readonly FieldInfo[] => {
+  const required = new Set(schema.required ?? []);
+  return Object.entries(schema.properties ?? {}).map(([key, property]) => {
+    const short = options.shorts?.[key];
+    return {
+      key,
+      flag: kebab(key),
+      type: typeOfProperty(property),
+      required: required.has(key),
+      description: property.description ?? '',
+      enumValues: enumOf(property),
+      defaultValue: property.default,
+      ...(short === undefined ? {} : { short }),
+    };
+  });
+};
+
+const actualType = (value: unknown): string =>
+  value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+
+const typeMatches = (type: FieldType, value: unknown): boolean => {
+  switch (type) {
+    case 'string':
+      return typeof value === 'string';
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value);
+    case 'integer':
+      return typeof value === 'number' && Number.isInteger(value);
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'string[]':
+      return Array.isArray(value) && value.every((item) => typeof item === 'string');
+    case 'json':
+      return true;
+  }
+};
+
+const checkField = (field: FieldInfo, value: unknown, translator: IssueTranslator): string | null => {
+  if (!typeMatches(field.type, value)) {
+    return invalidIssue(
+      field.key,
+      translator.t('validate.expectedType', { type: field.type, actual: actualType(value) }),
+      translator,
+    );
+  }
+  const choices = field.enumValues;
+  if (choices === null) return null;
+  const given = Array.isArray(value) ? (value as readonly string[]) : [value as string];
+  const bad = given.find((item) => !choices.includes(item));
+  return bad === undefined
+    ? null
+    : translator.t('usage.invalidChoice', { flag: field.flag, choices: choices.join(', '), value: bad });
+};
+
+/** A minimal ArgSpec from a JSON Schema: required keys, types and enums. Defaults are filled in; unknown keys pass through. */
+export const fromJsonSchema = (schema: JsonObjectSchema, options: FieldOptions = {}): ArgSpec => {
+  const fields = fieldsFromJsonSchema(schema, options);
+  return {
+    fields,
+    jsonSchema: () => schema,
+    validate: (input, translator = ENGLISH): ValidationResult => {
+      const step = fields.map((field) => {
+        const given = input[field.key];
+        if (given === undefined || given === null) {
+          if (field.defaultValue !== undefined) return { entry: [field.key, field.defaultValue] as const, issue: null };
+          return { entry: null, issue: field.required ? missingIssue(field.key, translator) : null };
+        }
+        return { entry: null, issue: checkField(field, given, translator) };
+      });
+      const issues = step.flatMap((item) => (item.issue === null ? [] : [item.issue]));
+      if (issues.length > 0) return { ok: false, issues };
+      const defaults = Object.fromEntries(step.flatMap((item) => (item.entry === null ? [] : [item.entry])));
+      return {
+        ok: true,
+        value: { ...Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)), ...defaults },
+      };
+    },
+  };
+};

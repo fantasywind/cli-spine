@@ -1,0 +1,205 @@
+import { CliError, isCliError, usageError } from '../errors/index.js';
+import { createTranslator, type Translator } from '../i18n/index.js';
+import { createOutput, type Output, type OutputFormat, type OutputSpec } from '../output/index.js';
+import { CommandDefinitionError } from './errors.js';
+import { envGlobals, resolveGlobals, type GlobalFlag } from './globals.js';
+import { renderCommandHelp, renderGroupHelp, renderRootHelp, type HelpEnv } from './help.js';
+import { allGlobalSlots, parseArgs, parseTokens, scanSlots, type RestToken } from './parse.js';
+import { invokeCommand } from './pipeline.js';
+import { createRegistry, type RegistryEntry } from './registry.js';
+import type { CommandInput, CommandSource, LoadContext, RunCliOptions } from './types.js';
+
+const BOOLEAN_BUILTINS: ReadonlySet<string> = new Set(['--help', '-h', '--version', '-v', '--yes']);
+
+/** The words of the command path: leading tokens that are not flags, stepping over the built-in switches. */
+const leadingWords = (rest: readonly RestToken[]): readonly RestToken[] => {
+  const words: RestToken[] = [];
+  for (const item of rest) {
+    if (item.token === '--') break;
+    if (BOOLEAN_BUILTINS.has(item.token)) continue;
+    if (item.token.startsWith('-')) break;
+    words.push(item);
+  }
+  return words;
+};
+
+const isFormat = (value: unknown): value is OutputFormat => value === 'table' || value === 'json';
+
+/**
+ * Run a CLI: find the command, parse, run it through middleware, validate,
+ * confirm if irreversible, execute, print. Resolves to the exit code.
+ *
+ * Parsing is two-pass. The first pass reads only the tool's own global flags,
+ * which is enough to load sources and match a command path (and to hand
+ * reserved words or unmatched input to `fallback` with the raw argv). The
+ * built-in flags are read once the command is known, so a command can shadow
+ * them through `shadowGlobals`.
+ */
+export const runCli = async <Ctx, Env = undefined>(
+  argv: readonly string[],
+  options: RunCliOptions<Ctx, Env>,
+): Promise<number> => {
+  const { namespace, io } = options;
+  const t: Translator = createTranslator(namespace.name, options.messages);
+  const processEnv = options.processEnv ?? process.env;
+  const specFor = (globals: Readonly<Record<string, unknown>>): OutputSpec =>
+    typeof options.output === 'function' ? options.output(globals) : options.output;
+  const outputFor = (globals: Readonly<Record<string, unknown>>, format: OutputFormat): Output =>
+    createOutput(io, specFor(globals), format, t);
+  const sources: readonly CommandSource<Ctx, Env>[] = Array.isArray(options.sources)
+    ? options.sources
+    : [options.sources as CommandSource<Ctx, Env>];
+  let known: Readonly<Record<string, unknown>> = {};
+  let format: OutputFormat | undefined;
+
+  try {
+    const globals: readonly GlobalFlag[] = resolveGlobals(options.globalFlags ?? [], t);
+    const scan = parseTokens(argv, { slots: scanSlots(globals), mode: 'scan', command: '', translator: t });
+    const toolGlobals = { ...envGlobals(globals, processEnv), ...scan.globals };
+    known = toolGlobals;
+    const words = leadingWords(scan.rest);
+    const first = words[0]?.token;
+
+    const tryFallback = async (): Promise<number | null> =>
+      options.fallback === undefined ? null : options.fallback(argv);
+
+    if (first !== undefined && (options.reservedWords ?? []).includes(first)) {
+      const code = await tryFallback();
+      if (code !== null) return code;
+    }
+
+    const lenient = parseTokens(argv, { slots: allGlobalSlots(globals), mode: 'scan', command: '', translator: t });
+    const lenientFormat = lenient.globals['output'];
+    format = isFormat(lenientFormat) ? lenientFormat : undefined;
+    const defaultFormat = (): OutputFormat => format ?? specFor(toolGlobals).defaultFormat;
+
+    if (words.length === 0 && lenient.builtin.version) {
+      io.stdout.write(
+        `${options.versionOutput === 'json' ? JSON.stringify({ name: namespace.name, version: options.version }) : `${namespace.name} ${options.version}`}\n`,
+      );
+      return 0;
+    }
+
+    const asksHelp = lenient.builtin.help || words.length === 0 || first === 'help';
+    const load: LoadContext<Env> = {
+      globals: toolGlobals,
+      processEnv,
+      purpose: asksHelp ? 'help' : 'dispatch',
+      env: (await options.loadContext?.(toolGlobals)) as Env,
+    };
+    const entries: readonly RegistryEntry<Ctx>[] = (
+      await Promise.all(sources.map((source) => source.load(load).then((list) => ({ source, list }))))
+    ).flatMap(({ source, list }) => list.map((command) => ({ command, origin: source.kind, sourceId: source.id })));
+    const registry = createRegistry(entries, {
+      globals,
+      ...(options.reservedWords === undefined ? {} : { reservedWords: options.reservedWords }),
+      onWarning: options.onSourceWarning ?? ((message): void => void io.stderr.write(`${message}\n`)),
+    });
+    const helpEnv: HelpEnv<Ctx> = {
+      namespace,
+      version: options.version,
+      translator: t,
+      globals,
+      options: options.help,
+    };
+    const visible = registry.commands.filter((command) => command.hidden !== true);
+
+    const direct = registry.match(words.map((word) => word.token));
+    const helpWord = direct === null && first === 'help';
+    const target = helpWord ? words.slice(1) : words;
+    const match = helpWord ? registry.match(target.map((word) => word.token)) : direct;
+
+    if (match === null) {
+      const code = await tryFallback();
+      if (code !== null) return code;
+      const out = outputFor(toolGlobals, defaultFormat());
+      const names = target.map((word) => word.token);
+      if (names.length === 0) {
+        out.help(renderRootHelp(helpEnv, visible));
+        return 0;
+      }
+      const children = registry.children(names);
+      if (children.length > 0) {
+        out.help(renderGroupHelp(helpEnv, names, children));
+        return 0;
+      }
+      const didYouMean =
+        options.suggest === false ? [] : registry.suggest(names).map((path) => `${namespace.name} ${path}`);
+      const message = [
+        t.t('usage.unknownCommand', { command: names.join(' ') }),
+        ...(didYouMean.length > 0 ? [t.t('usage.didYouMean', { suggestions: didYouMean.join(', ') })] : []),
+      ].join(' ');
+      throw new CliError('UNKNOWN_COMMAND', message, { details: { command: names.join(' '), didYouMean } });
+    }
+
+    const used = new Set(
+      [...(helpWord ? words.slice(0, 1) : []), ...target.slice(0, match.length)].map((word) => word.index),
+    );
+    const parsed = await parseArgs(
+      match.command,
+      argv.filter((_, index) => !used.has(index)),
+      {
+        globals,
+        translator: t,
+        io: {
+          processEnv,
+          readStdin:
+            io.readStdin ??
+            (async (): Promise<string> => {
+              throw usageError('stdin is not available');
+            }),
+        },
+      },
+    );
+    const allGlobals = { ...toolGlobals, ...parsed.globals };
+    known = allGlobals;
+    const parsedFormat = parsed.globals['output'];
+    format = isFormat(parsedFormat) ? parsedFormat : specFor(allGlobals).defaultFormat;
+    const out = outputFor(allGlobals, format);
+    const command = match.command;
+
+    if (parsed.version) {
+      io.stdout.write(
+        `${options.versionOutput === 'json' ? JSON.stringify({ name: namespace.name, version: options.version }) : `${namespace.name} ${options.version}`}\n`,
+      );
+      return 0;
+    }
+    if (parsed.help || helpWord) {
+      out.help(renderCommandHelp(helpEnv, command));
+      return 0;
+    }
+
+    const ctx = await options.createContext(allGlobals, parsed.input, command);
+    const label = `${namespace.name} ${command.path.join(' ')}`;
+    const confirmFirst = async (input: CommandInput): Promise<void> => {
+      if (command.confirm !== 'destructive' || parsed.yes) return;
+      if (io.confirm === undefined) throw usageError(t.t('usage.confirmNonInteractive', { command: label }));
+      const detail = command.preview === undefined ? undefined : await command.preview(input, ctx);
+      const question = t.t('confirm.question', { command: label, summary: command.summary });
+      if (!(await io.confirm(detail === undefined ? question : `${detail}\n${question}`)))
+        throw new CliError('CANCELLED', t.t('cancelled'));
+    };
+    const outcome = await invokeCommand<Ctx>({
+      command,
+      input: parsed.input,
+      ctx,
+      channel: 'cli',
+      translator: t,
+      beforeExecute: confirmFirst,
+      ...(options.middleware === undefined ? {} : { middleware: options.middleware }),
+    });
+    out.result(outcome);
+    return outcome.exitCode ?? 0;
+  } catch (error) {
+    if (error instanceof CommandDefinitionError) throw error;
+    if (
+      !isCliError(error) &&
+      namespace.env('DEBUG', processEnv) === '1' &&
+      error instanceof Error &&
+      error.stack !== undefined
+    ) {
+      io.stderr.write(`${error.stack}\n`);
+    }
+    return outputFor(known, format ?? specFor(known).defaultFormat).error(error, options.errorMap);
+  }
+};
