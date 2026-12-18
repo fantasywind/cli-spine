@@ -26,15 +26,18 @@ describe('pkce', () => {
 });
 
 describe('browser', () => {
-  it('picks the command per platform and escapes & for cmd', () => {
+  it('picks the command per platform and never goes through cmd.exe', () => {
     expect(browserCommandFor('https://x.test/a?b=1&c=2', 'darwin')).toMatchObject({
       command: 'open',
       args: ['https://x.test/a?b=1&c=2'],
     });
     expect(browserCommandFor('https://x.test/a?b=1&c=2', 'linux')).toMatchObject({ command: 'xdg-open' });
     const win = browserCommandFor('https://x.test/a?b=1&c=2', 'win32');
-    expect(win.command).toBe('cmd');
-    expect(win.args).toEqual(['/c', 'start', '""', 'https://x.test/a?b=1^&c=2']);
+    expect(win).toEqual({
+      command: 'rundll32',
+      args: ['url.dll,FileProtocolHandler', 'https://x.test/a?b=1&c=2'],
+      windowsVerbatimArguments: false,
+    });
   });
 
   const fakeSpawn = (event: 'spawn' | 'error'): ((c: string, a: readonly string[], o: SpawnOptions) => ChildProcess) =>

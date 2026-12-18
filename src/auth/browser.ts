@@ -9,9 +9,10 @@ export interface BrowserCommand {
 /** The program that opens `url` on `platform`. Never goes through a shell. */
 export const browserCommandFor = (url: string, platform: NodeJS.Platform = process.platform): BrowserCommand => {
   if (platform === 'darwin') return { command: 'open', args: [url], windowsVerbatimArguments: false };
-  // `start` is a cmd built-in: `&` would end the command, so it is escaped.
+  // Not `cmd /c start`: cmd.exe would parse `&`, `|`, `<`, `>` and `^` in a
+  // URL that comes from the server's metadata. rundll32 takes it as one argument.
   if (platform === 'win32') {
-    return { command: 'cmd', args: ['/c', 'start', '""', url.replace(/&/g, '^&')], windowsVerbatimArguments: true };
+    return { command: 'rundll32', args: ['url.dll,FileProtocolHandler', url], windowsVerbatimArguments: false };
   }
   return { command: 'xdg-open', args: [url], windowsVerbatimArguments: false };
 };
@@ -33,7 +34,8 @@ const isWebUrl = (url: string): boolean => {
 /** Open `url` in the default browser. `false` when it could not be started. */
 export const openInBrowser = (url: string, options: OpenInBrowserOptions = {}): Promise<boolean> => {
   if (!isWebUrl(url)) return Promise.resolve(false);
-  const { command, args, windowsVerbatimArguments } = browserCommandFor(url, options.platform);
+  // The parsed form: percent-encodes spaces, quotes and other characters a launcher could split on.
+  const { command, args, windowsVerbatimArguments } = browserCommandFor(new URL(url).href, options.platform);
   const start = options.spawn ?? spawn;
   return new Promise<boolean>((resolve) => {
     try {
