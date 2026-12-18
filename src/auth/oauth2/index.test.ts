@@ -584,3 +584,24 @@ describe('refresh', () => {
     expect(provider.timeoutHint).toBeTruthy();
   });
 });
+
+describe('body read failures', () => {
+  it('treats a dropped connection while reading discovery as NETWORK, with the cause', async () => {
+    const reset = Object.assign(new TypeError('terminated'), {
+      cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }),
+    });
+    const broken = (): Response =>
+      new Response(
+        new ReadableStream({
+          start(controller): void {
+            controller.error(reset);
+          },
+        }),
+        { status: 200 },
+      );
+    const { provider } = make({ fetch: async () => broken() });
+    const caught = await failure(provider.prepare?.(signal()) ?? Promise.resolve());
+    expect(codeOf(caught)).toBe('NETWORK');
+    expect((caught as Error).cause).toBe(reset);
+  });
+});

@@ -68,12 +68,12 @@ const stripSlash = (value: string): string => value.replace(/\/+$/, '');
  * The body as a JSON object; `null` when it is not one. A body cut off by a
  * timeout or a dropped connection is a failure of the request, not of the format.
  */
-const readJson = async (response: Response, failure: (reason: string) => Error): Promise<Json | null> => {
+const readJson = async (response: Response, failure: (error: unknown) => Error): Promise<Json | null> => {
   let text: string;
   try {
     text = await response.text();
   } catch (error) {
-    throw failure(reasonOf(error));
+    throw failure(error);
   }
   try {
     const body: unknown = JSON.parse(text);
@@ -163,18 +163,26 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
       });
   };
 
+  /** Connection failures become `NETWORK`; anything else is the step's own failure. */
+  const requestFailure =
+    (url: string, failure: (reason: string) => CliError) =>
+    (error: unknown): CliError => {
+      if (isNetworkFailure(error)) {
+        return new CliError('NETWORK', t.t('network.unreachable', { url, reason: reasonOf(error) }), {
+          cause: error,
+          details: { url },
+        });
+      }
+      const step = failure(reasonOf(error));
+      return new CliError(step.code, step.message, { cause: error, details: step.details });
+    };
+
   /** A request that never follows redirects; connection failures become `NETWORK`. */
   const send = async (url: string, init: RequestInit, failure: (reason: string) => CliError): Promise<Response> => {
     try {
       return await doFetch(url, { ...init, redirect: 'error' });
     } catch (error) {
-      if (isNetworkFailure(error)) {
-        throw new CliError('NETWORK', t.t('network.unreachable', { url, reason: reasonOf(error) }), {
-          cause: error,
-          details: { url },
-        });
-      }
-      throw failure(reasonOf(error));
+      throw requestFailure(url, failure)(error);
     }
   };
 
@@ -183,7 +191,7 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
       new CliError('OAUTH_DISCOVERY_FAILED', t.t('oauth.discoveryFailed', { url, reason }), { details: { url } });
     const response = await send(url, { headers: { accept: 'application/json' }, signal }, failure);
     if (!response.ok) throw failure(`HTTP ${response.status}`);
-    const body = await readJson(response, failure);
+    const body = await readJson(response, requestFailure(url, failure));
     if (body === null) throw failure('not a JSON object');
     return body;
   };
@@ -265,7 +273,7 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
       failure,
     );
     if (!response.ok) throw failure(`HTTP ${response.status}`);
-    const body = await readJson(response, failure);
+    const body = await readJson(response, requestFailure(endpoints.registrationEndpoint, failure));
     if (body === null) throw failure('not a JSON object');
     return requireString(body, 'client_id');
   };
@@ -347,6 +355,17 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
       }
       assertTrusted(endpoint, 'token_endpoint');
       assertTrusted(credential.resource, 'resource');
+      const refreshFailure = (error: unknown): CliError => {
+        const name = (error as { name?: unknown } | null)?.name;
+        const timedOut = name === 'AbortError' || name === 'TimeoutError' || signal.aborted;
+        return new CliError(
+          'REFRESH_FAILED',
+          timedOut
+            ? t.t('refresh.timeout', { endpoint })
+            : t.t('refresh.network', { endpoint, reason: reasonOf(error) }),
+          { cause: error, details: { endpoint } },
+        );
+      };
       let response: Response;
       try {
         response = await doFetch(endpoint, {
@@ -362,23 +381,9 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
           signal,
         });
       } catch (error) {
-        const name = (error as { name?: unknown } | null)?.name;
-        if (name === 'AbortError' || name === 'TimeoutError') {
-          throw new CliError('REFRESH_FAILED', t.t('refresh.timeout', { endpoint }), {
-            cause: error,
-            details: { endpoint },
-          });
-        }
-        throw new CliError('REFRESH_FAILED', t.t('refresh.network', { endpoint, reason: reasonOf(error) }), {
-          cause: error,
-          details: { endpoint },
-        });
+        throw refreshFailure(error);
       }
-      const body = await readJson(
-        response,
-        (reason) =>
-          new CliError('REFRESH_FAILED', t.t('refresh.network', { endpoint, reason }), { details: { endpoint } }),
-      );
+      const body = await readJson(response, refreshFailure);
       if (!response.ok) {
         const oauthError = oauthErrorOf(body);
         const deadGrant =
@@ -458,7 +463,7 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
         },
         failure,
       );
-      const body = await readJson(response, failure);
+      const body = await readJson(response, requestFailure(p.tokenEndpoint, failure));
       if (!response.ok) {
         const oauthError = oauthErrorOf(body);
         throw new CliError(
