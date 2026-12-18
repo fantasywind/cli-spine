@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "noEmit": true,
+    "paths": {
+      "cli-spine": ["./src/index.ts"],
+      "cli-spine/*": ["./src/*/index.ts"]
+    }
+  },
+  "include": ["examples", "src", "test", "vitest.config.ts"]
+}

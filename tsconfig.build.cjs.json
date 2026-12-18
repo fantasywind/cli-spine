@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "commonjs",
+    "moduleResolution": "node10",
+    "ignoreDeprecations": "6.0",
+    "rootDir": "src",
+    "outDir": "dist/cjs"
+  },
+  "include": ["src"],
+  "exclude": ["src/**/*.test.ts"]
+}
