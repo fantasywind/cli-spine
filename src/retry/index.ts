@@ -15,14 +15,16 @@ const NETWORK_CODES =
   /^(ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE|UND_ERR_(CONNECT_TIMEOUT|SOCKET|HEADERS_TIMEOUT|BODY_TIMEOUT))$/;
 
 /** A connection-level failure, looking through `cause` and `AggregateError` (fetch wraps them). */
-export const isNetworkFailure = (error: unknown, depth = 0): boolean => {
+const networkFailureAt = (error: unknown, depth: number): boolean => {
   if (typeof error !== 'object' || error === null || depth > 4) return false;
   const code = (error as { code?: unknown }).code;
   if (typeof code === 'string' && NETWORK_CODES.test(code)) return true;
   const inner = (error as { errors?: unknown }).errors;
-  if (Array.isArray(inner) && inner.some((item: unknown) => isNetworkFailure(item, depth + 1))) return true;
-  return isNetworkFailure((error as { cause?: unknown }).cause, depth + 1);
+  if (Array.isArray(inner) && inner.some((item: unknown) => networkFailureAt(item, depth + 1))) return true;
+  return networkFailureAt((error as { cause?: unknown }).cause, depth + 1);
 };
+
+export const isNetworkFailure = (error: unknown): boolean => networkFailureAt(error, 0);
 
 /** Thrown by callers to report an HTTP status to {@link defaultRetryOn}. */
 export interface HttpStatusError {
@@ -85,7 +87,12 @@ export const withRetry = async <T>(
 ): Promise<T> => {
   const sleep = options.sleep ?? abortableSleep;
   const random = options.random ?? Math.random;
-  const attempts = Math.max(1, Math.floor(policy.attempts));
+  const finite = (value: number): boolean => Number.isFinite(value);
+  if (!(finite(policy.attempts) && policy.attempts >= 1))
+    throw new RangeError('attempts must be a finite number, 1 or more');
+  if (!(finite(policy.baseMs) && policy.baseMs >= 0 && finite(policy.maxMs) && policy.maxMs >= 0))
+    throw new RangeError('baseMs and maxMs must be finite numbers, zero or more');
+  const attempts = Math.floor(policy.attempts);
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await fn(attempt, options.signal);
@@ -96,7 +103,7 @@ export const withRetry = async <T>(
       const backoff = Math.min(policy.maxMs, policy.baseMs * 2 ** (attempt - 1));
       const wait =
         typeof decision === 'object'
-          ? Math.min(policy.maxMs, decision.afterMs)
+          ? Math.min(policy.maxMs, Number.isFinite(decision.afterMs) ? Math.max(0, decision.afterMs) : policy.maxMs)
           : policy.jitter === 'full'
             ? Math.floor(random() * backoff)
             : backoff;

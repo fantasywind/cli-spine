@@ -115,3 +115,17 @@ describe('retry', () => {
     await expect(pending).rejects.toThrow('stop');
   });
 });
+
+describe('retry option checks', () => {
+  it.each([{ attempts: Number.NaN }, { attempts: 0 }, { baseMs: -1 }, { maxMs: Number.POSITIVE_INFINITY }])(
+    'refuses %j',
+    async (bad) => {
+      await expect(withRetry(async () => 1, { ...DEFAULT_RETRY_POLICY, ...bad })).rejects.toThrow(RangeError);
+    },
+  );
+
+  it('works as an array callback', () => {
+    const errors = Array.from({ length: 8 }, () => Object.assign(new Error('x'), { code: 'ECONNRESET' }));
+    expect(errors.every(isNetworkFailure)).toBe(true);
+  });
+});
