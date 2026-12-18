@@ -111,7 +111,7 @@ if (!esmCore.isCliError(new cjsCore.CliError('X', 'm'))) throw new Error('brand 
     run(process.execPath, [tsc, '-p', file], app);
   }
   process.stdout.write(
-    `package check passed: ${names.length} subpaths (import, require, dual-package, cjs/node10 and nodenext typecheck)\n`,
+    `package check passed: ${names.length} subpaths (import, require, dual-package, cjs/node10 and nodenext typecheck, MCP and zod with peers)\n`,
   );
 } finally {
   rmSync(work, { recursive: true, force: true });
