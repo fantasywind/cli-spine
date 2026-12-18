@@ -52,3 +52,29 @@ describe('ConfigStore', () => {
     expect((await store().read()).env).toHaveLength(10);
   });
 });
+
+const tempDir = (): string => mkdtempSync(join(tmpdir(), 'cfg-r5-'));
+
+describe('round-5 details', () => {
+  it('returns a copy of the defaults', async () => {
+    const store = new ConfigStore({
+      storage: createFileStorage(tempDir()),
+      validate: (raw) => raw as { list: string[] },
+      defaults: { list: [] as string[] },
+    });
+    (await store.read()).list.push('x');
+    expect((await store.read()).list).toEqual([]);
+  });
+
+  it('refuses bad lock options at construction', () => {
+    expect(
+      () =>
+        new ConfigStore({
+          storage: createFileStorage(tempDir()),
+          validate: (raw) => raw as object,
+          defaults: {},
+          lock: { staleMs: -1 },
+        }),
+    ).toThrow(RangeError);
+  });
+});

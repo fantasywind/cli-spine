@@ -1,6 +1,6 @@
 import { CliError } from '../errors/index.js';
 import { createMessages, createTranslator, type Translator } from '../i18n/index.js';
-import { holdsLock, isLockStillOwned, withDirLock, type LockOptions } from '../lock/index.js';
+import { holdsLock, isLockStillOwned, resolveLockOptions, withDirLock, type LockOptions } from '../lock/index.js';
 import type { StorageBackend } from '../storage/index.js';
 
 export interface ConfigStoreOptions<T extends object> {
@@ -28,6 +28,8 @@ export class ConfigStore<T extends object> {
     this.options = options;
     this.key = options.key ?? 'config';
     this.translator = options.translator ?? defaultTranslator;
+    // Refuse bad lock options now rather than at the first update.
+    resolveLockOptions({ ...options.lock });
   }
 
   get location(): string {
@@ -36,11 +38,12 @@ export class ConfigStore<T extends object> {
 
   async read(): Promise<T> {
     const text = await this.options.storage.read(this.key);
-    if (text === null) return this.options.defaults;
+    // A copy, so a caller changing it cannot change the defaults.
+    if (text === null) return structuredClone(this.options.defaults);
     try {
       return this.options.validate(JSON.parse(text) as unknown);
     } catch (error) {
-      if (this.options.onCorrupt === 'empty') return this.options.defaults;
+      if (this.options.onCorrupt === 'empty') return structuredClone(this.options.defaults);
       throw new CliError('CONFIG_CORRUPT', this.translator.t('config.corrupt', { location: this.location }), {
         cause: error,
         details: { location: this.location },
