@@ -1,6 +1,6 @@
 import { CliError } from '../errors/index.js';
 import { createMessages, createTranslator, type Translator } from '../i18n/index.js';
-import { isLockStillOwned, withDirLock, type LockOptions } from '../lock/index.js';
+import { holdsLock, isLockStillOwned, withDirLock, type LockOptions } from '../lock/index.js';
 import type { StorageBackend } from '../storage/index.js';
 
 export interface ConfigStoreOptions<T extends object> {
@@ -51,6 +51,11 @@ export class ConfigStore<T extends object> {
   /** Apply `change` to the current settings and save the result, under the lock. */
   async update(change: (current: T) => T): Promise<T> {
     const lock = this.options.storage.lock(this.key);
+    if (holdsLock(lock.dir)) {
+      throw new CliError('LOCK_NESTED', this.translator.t('lock.nested', { location: lock.dir, held: lock.dir }), {
+        details: { location: lock.dir, held: lock.dir },
+      });
+    }
     return withDirLock(
       lock,
       async () => {
@@ -60,7 +65,9 @@ export class ConfigStore<T extends object> {
             details: { location: lock.dir },
           });
         }
-        await this.options.storage.write(this.key, `${JSON.stringify(next, null, 2)}\n`);
+        const text = JSON.stringify(next, null, 2) as string | undefined;
+        if (text === undefined) throw new TypeError('The settings produced nothing to write');
+        await this.options.storage.write(this.key, `${text}\n`);
         return next;
       },
       { ...this.options.lock, translator: this.options.lock?.translator ?? this.translator },
