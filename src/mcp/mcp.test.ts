@@ -90,6 +90,30 @@ describe('createMcpServer over InMemoryTransport', () => {
     expect((await other.callTool({ name: 'acme_n', arguments: {} })).structuredContent).toEqual({ result: 5 });
   });
 
+  it('wraps non-plain objects and keeps the text a string', async () => {
+    const of = (value: unknown): CommandDefinition<Ctx> =>
+      defineCommand<Ctx>({
+        path: ['v'],
+        summary: 's',
+        args: fromJsonSchema({ type: 'object' }),
+        mcp: true,
+        execute: async () => ({ data: value }),
+      });
+    const date = new Date('2026-01-02T03:04:05.000Z');
+    const dated = await (await connect(base({ commands: [of(date)] }))).callTool({ name: 'acme_v', arguments: {} });
+    expect(dated.structuredContent).toEqual({ result: date });
+    const proto = await (
+      await connect(base({ commands: [of(Object.create(null) as object)] }))
+    ).callTool({
+      name: 'acme_v',
+      arguments: {},
+    });
+    expect(proto.structuredContent).toEqual({});
+    const fn = await (await connect(base({ commands: [of(() => 1)] }))).callTool({ name: 'acme_v', arguments: {} });
+    expect(textOf(fn)).toEqual(['null']);
+    expect(fn.isError).toBeUndefined();
+  });
+
   it('runs middleware before validation on this channel, so it can fill a required field', async () => {
     const channels: string[] = [];
     const fill: Middleware<Ctx> = async (call, next) => {

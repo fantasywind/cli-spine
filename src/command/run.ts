@@ -1,38 +1,29 @@
 import { CliError, isCliError, redactText, usageError } from '../errors/index.js';
 import { createTranslator, type Translator } from '../i18n/index.js';
 import { createOutput, type Output, type OutputFormat, type OutputSpec } from '../output/index.js';
-import { CommandDefinitionError } from './errors.js';
-import { envGlobals, resolveGlobals, type GlobalFlag } from './globals.js';
+import { isCommandDefinitionError } from './errors.js';
+import { envGlobals, resolveGlobals, type BuiltinFlag, type GlobalFlag } from './globals.js';
 import { renderCommandHelp, renderGroupHelp, renderRootHelp, type HelpEnv } from './help.js';
 import { allGlobalSlots, commandSlots, parseArgs, parseTokens, scanSlots, type RestToken } from './parse.js';
 import { invokeCommand } from './pipeline.js';
 import { createRegistry, type RegistryEntry } from './registry.js';
 import type { CommandInput, CommandSource, LoadContext, RunCliOptions } from './types.js';
 
-const BOOLEAN_BUILTINS: ReadonlySet<string> = new Set(['--help', '-h', '--version', '-v', '--yes']);
-
-interface Leading {
-  readonly words: readonly RestToken[];
-  /** A token that is not a built-in flag (or `--`) came before any command word. */
-  readonly stray: string | undefined;
-}
+/** Built-in flags that do not belong where only help is printed. */
+const HELP_EXCLUDED: readonly BuiltinFlag[] = ['yes', 'version'];
 
 /**
- * The words of the command path: leading tokens that are not flags,
- * stepping over the built-in switches. (`--output`/`-o`/`--format` and the
- * tool's own global flags are already gone: the first pass consumes them.)
+ * The words of the command path: leading tokens that are not flags. (The
+ * built-in switches, `--output`/`-o`/`--format` and the tool's own global
+ * flags are already gone: the first pass consumes them.)
  */
-const leadingWords = (rest: readonly RestToken[]): Leading => {
-  const step = (index: number, words: readonly RestToken[]): Leading => {
-    const item = rest[index];
-    if (item === undefined) return { words, stray: undefined };
-    const token = item.token;
-    if (token === '--') return { words, stray: words.length === 0 ? token : undefined };
-    if (BOOLEAN_BUILTINS.has(token)) return step(index + 1, words);
-    if (token.startsWith('-')) return { words, stray: words.length === 0 ? token : undefined };
-    return step(index + 1, [...words, item]);
-  };
-  return step(0, []);
+const leadingWords = (rest: readonly RestToken[]): readonly RestToken[] => {
+  const words: RestToken[] = [];
+  for (const item of rest) {
+    if (item.token.startsWith('-')) break;
+    words.push(item);
+  }
+  return words;
 };
 
 const isFormat = (value: unknown): value is OutputFormat => value === 'table' || value === 'json';
@@ -69,7 +60,7 @@ export const runCli = async <Ctx, Env = undefined>(
     const scan = parseTokens(argv, { slots: scanSlots(globals), mode: 'scan', command: '', translator: t });
     const toolGlobals = { ...envGlobals(globals, processEnv), ...scan.globals };
     known = toolGlobals;
-    const { words, stray } = leadingWords(scan.rest);
+    const words = leadingWords(scan.rest);
     const first = words[0]?.token;
 
     let fallbackTried = false;
@@ -89,13 +80,18 @@ export const runCli = async <Ctx, Env = undefined>(
      * must still be a known global flag with a valid value; an explicit
      * `--help` forgives the rest.
      */
-    const rejectLeftovers = (pathIndexes: ReadonlySet<number>, forgiving: boolean): void => {
+    const rejectLeftovers = (
+      pathIndexes: ReadonlySet<number>,
+      forgiving: boolean,
+      exclude: readonly BuiltinFlag[],
+    ): void => {
       if (forgiving) return;
-      const leftover = parseTokens(
+      const left = parseTokens(
         argv.filter((_, index) => !pathIndexes.has(index)),
-        { slots: allGlobalSlots(globals), mode: 'strict', command: '', translator: t },
-      ).positionals;
-      if (leftover.length > 0) throw usageError(t.t('usage.extraArguments', { args: leftover.join(' ') }));
+        { slots: allGlobalSlots(globals, exclude), mode: 'strict', command: '', translator: t },
+      );
+      const args = [...(left.separator ? ['--'] : []), ...left.positionals];
+      if (args.length > 0) throw usageError(t.t('usage.extraArguments', { args: args.join(' ') }));
     };
 
     if (first !== undefined && (options.reservedWords ?? []).includes(first)) {
@@ -106,15 +102,18 @@ export const runCli = async <Ctx, Env = undefined>(
     const lenient = parseTokens(argv, { slots: allGlobalSlots(globals), mode: 'scan', command: '', translator: t });
     const lenientFormat = lenient.globals['output'];
     format = isFormat(lenientFormat) ? lenientFormat : undefined;
-    const defaultFormat = (): OutputFormat => format ?? specFor(toolGlobals).defaultFormat;
+    const defaultFormat = (): OutputFormat => format ?? specFor(known).defaultFormat;
 
-    if (words.length === 0 && lenient.builtin.version) {
-      rejectLeftovers(new Set(), lenient.builtin.help);
+    // An explicit --help wins over --version.
+    if (words.length === 0 && lenient.builtin.version && !lenient.builtin.help) {
+      rejectLeftovers(new Set(), false, ['yes']);
       return printVersion();
     }
 
     const asksHelp = lenient.builtin.help || words.length === 0 || first === 'help';
+    const warn = options.onSourceWarning ?? ((message: string): void => void io.stderr.write(`${message}\n`));
     const load: LoadContext<Env> = {
+      warn,
       globals: toolGlobals,
       processEnv,
       purpose: asksHelp ? 'help' : 'dispatch',
@@ -126,7 +125,7 @@ export const runCli = async <Ctx, Env = undefined>(
     const registry = createRegistry(entries, {
       globals,
       ...(options.reservedWords === undefined ? {} : { reservedWords: options.reservedWords }),
-      onWarning: options.onSourceWarning ?? ((message): void => void io.stderr.write(`${message}\n`)),
+      onWarning: warn,
     });
     const helpEnv: HelpEnv<Ctx> = {
       namespace,
@@ -145,20 +144,17 @@ export const runCli = async <Ctx, Env = undefined>(
     if (match === null) {
       const code = await tryFallback();
       if (code !== null) return code;
-      const out = outputFor(toolGlobals, defaultFormat());
+      const out = outputFor(known, defaultFormat());
       const names = target.map((word) => word.token);
       const pathIndexes = new Set(words.map((word) => word.index));
       if (names.length === 0) {
-        if (stray !== undefined && !lenient.builtin.help) {
-          throw usageError(t.t('usage.extraArguments', { args: stray }));
-        }
-        rejectLeftovers(pathIndexes, lenient.builtin.help);
+        rejectLeftovers(pathIndexes, lenient.builtin.help, HELP_EXCLUDED);
         out.help(renderRootHelp(helpEnv, visible));
         return 0;
       }
       const children = registry.children(names);
       if (children.length > 0) {
-        rejectLeftovers(pathIndexes, lenient.builtin.help || helpWord);
+        rejectLeftovers(pathIndexes, lenient.builtin.help, HELP_EXCLUDED);
         out.help(renderGroupHelp(helpEnv, names, children));
         return 0;
       }
@@ -173,22 +169,40 @@ export const runCli = async <Ctx, Env = undefined>(
 
     const used = new Set(target.slice(0, match.length).map((word) => word.index));
     const tokens = argv.filter((_, index) => !used.has(index));
+    const custom = match.command.parseInput !== undefined;
     // Help and version need no parsing, so a command's own parser (stdin,
     // required input) never stands in their way. Scanned with the command's
     // fields, so `--query -h` reads -h as the value of --query.
     const early = parseTokens(tokens, {
-      slots: commandSlots(match.command, globals, true),
+      slots: commandSlots(match.command, globals, custom),
       mode: 'scan',
       command: match.command.path.join(' '),
       translator: t,
     });
+    // Output flags as this command reads them, not the first pass's: the
+    // command may shadow `--output` or own a `--format` field.
+    known = { ...envGlobals(globals, processEnv), ...early.globals };
+    const earlyFormat = early.globals['output'];
+    format = isFormat(earlyFormat) ? earlyFormat : undefined;
     if (helpWord || early.builtin.help) {
-      outputFor(toolGlobals, defaultFormat()).help(renderCommandHelp(helpEnv, match.command));
+      if (!early.builtin.help) {
+        // `help <command> --bogus` fails the way `help <group> --bogus` does.
+        parseTokens(
+          argv.filter((_, index) => !used.has(index) && index !== words[0]?.index),
+          {
+            slots: commandSlots(match.command, globals, custom).filter(
+              (slot) => !(slot.sink.kind === 'builtin' && slot.sink.key === 'version'),
+            ),
+            mode: custom ? 'strip' : 'strict',
+            command: match.command.path.join(' '),
+            translator: t,
+          },
+        );
+      }
+      outputFor(known, defaultFormat()).help(renderCommandHelp(helpEnv, match.command));
       return 0;
     }
-    if (early.builtin.version) return printVersion();
-
-    const parsed = await parseArgs(match.command, tokens, {
+    const parseOptions = {
       globals,
       translator: t,
       io: {
@@ -199,7 +213,10 @@ export const runCli = async <Ctx, Env = undefined>(
             throw usageError('stdin is not available');
           }),
       },
-    });
+    };
+    // --version still holds the rest of the line to the command's rules.
+    const parsed = await parseArgs(match.command, tokens, parseOptions);
+    if (early.builtin.version) return printVersion();
     // Not the first pass's values: a flag the command shadows belongs to the command.
     const allGlobals = { ...envGlobals(globals, processEnv), ...parsed.globals };
     known = allGlobals;
@@ -207,11 +224,6 @@ export const runCli = async <Ctx, Env = undefined>(
     format = isFormat(parsedFormat) ? parsedFormat : specFor(allGlobals).defaultFormat;
     const out = outputFor(allGlobals, format);
     const command = match.command;
-
-    if (parsed.help) {
-      out.help(renderCommandHelp(helpEnv, command));
-      return 0;
-    }
 
     const ctx = await options.createContext(allGlobals, parsed.input, command);
     const label = `${namespace.name} ${command.path.join(' ')}`;
@@ -235,7 +247,7 @@ export const runCli = async <Ctx, Env = undefined>(
     out.result(outcome);
     return outcome.exitCode ?? 0;
   } catch (error) {
-    if (error instanceof CommandDefinitionError) throw error;
+    if (isCommandDefinitionError(error)) throw error;
     if (
       !isCliError(error) &&
       namespace.env('DEBUG', processEnv) === '1' &&

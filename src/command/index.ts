@@ -1,5 +1,5 @@
 export * from './types.js';
-export { CommandDefinitionError } from './errors.js';
+export { CommandDefinitionError, isCommandDefinitionError } from './errors.js';
 export { fromJsonSchema, fieldsFromJsonSchema, kebab, missingIssue, invalidIssue, type FieldOptions } from './spec.js';
 export { defineCommand } from './define.js';
 export {

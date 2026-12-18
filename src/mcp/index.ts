@@ -27,10 +27,13 @@ export const defaultToolName = <Ctx>(namespace: Namespace, command: CommandDefin
 const defaultDescription = <Ctx>(command: CommandDefinition<Ctx>): string =>
   command.description === undefined ? command.summary : `${command.summary}\n\n${command.description}`;
 
-const asObject = (data: unknown): Record<string, unknown> =>
-  typeof data === 'object' && data !== null && !Array.isArray(data)
-    ? (data as Record<string, unknown>)
-    : { result: data ?? null };
+const isPlainObject = (data: unknown): data is Record<string, unknown> => {
+  if (typeof data !== 'object' || data === null) return false;
+  const proto: unknown = Object.getPrototypeOf(data);
+  return (proto === Object.prototype || proto === null) && typeof (data as { toJSON?: unknown }).toJSON !== 'function';
+};
+
+const asObject = (data: unknown): Record<string, unknown> => (isPlainObject(data) ? data : { result: data ?? null });
 
 const unavailable = (translator: Translator, cause: unknown): CliError =>
   new CliError('MCP_UNAVAILABLE', translator.t('mcp.unavailable'), { cause });
@@ -96,7 +99,7 @@ export const createMcpServer = async <Ctx>(options: CreateMcpServerOptions<Ctx>)
         content: [
           ...(outcome.summary === undefined ? [] : [{ type: 'text' as const, text: outcome.summary }]),
           ...(outcome.notes ?? []).map((note) => ({ type: 'text' as const, text: note })),
-          { type: 'text' as const, text: JSON.stringify(outcome.data ?? null) },
+          { type: 'text' as const, text: JSON.stringify(outcome.data ?? null) ?? 'null' },
         ],
         structuredContent: asObject(outcome.data),
       };

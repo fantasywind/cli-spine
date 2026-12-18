@@ -94,3 +94,17 @@ describe('fromZod', () => {
     expect(JSON.parse(flags.out)).toEqual({ org: 'o', limit: 3, tags: ['a', 'b'], dryRun: true, extra: { n: 1 } });
   });
 });
+
+describe('fromZod: missing and prototype-named fields', () => {
+  it('reports a missing enum as missing, not invalid', () => {
+    const spec = fromZod(z.object({ kind: z.enum(['a', 'b']) }));
+    const result = spec.validate({});
+    expect(result).toEqual({ ok: false, issues: ['Missing required kind.'] });
+    expect(spec.validate({ kind: 'z' }).ok).toBe(false);
+  });
+
+  it('does not read Object.prototype members as input', () => {
+    const spec = fromZod(z.object({ toString: z.string() }));
+    expect(spec.validate({})).toEqual({ ok: false, issues: ['Missing required toString.'] });
+  });
+});

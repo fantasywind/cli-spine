@@ -23,7 +23,7 @@ export const camelCase = (name: string): string =>
 /** `--format` is always accepted as another way to write `--output`. */
 export const FORMAT_SYNONYM = 'format';
 
-const NAME = /^[a-z][a-z0-9-]*$/;
+const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const SHORT = /^[A-Za-z]$/;
 
 /** The built-in flags followed by the tool's; throws on a clash among them. */
@@ -74,7 +74,12 @@ export const resolveGlobals = (tool: readonly GlobalFlagSpec[], translator: Tran
   all.forEach((flag, index) => {
     const clash = all
       .slice(0, index)
-      .find((other) => other.name === flag.name || (flag.short !== undefined && other.short === flag.short));
+      .find(
+        (other) =>
+          other.name === flag.name ||
+          (flag.short !== undefined && other.short === flag.short) ||
+          other.key === flag.key,
+      );
     if (clash !== undefined || flag.name === FORMAT_SYNONYM) {
       throw new CommandDefinitionError(
         `Global flag --${flag.name}${flag.short === undefined ? '' : ` / -${flag.short}`} clashes with another global flag.`,
@@ -90,7 +95,8 @@ const TRUE = new Set(['1', 'true', 'yes', 'on']);
 export const envGlobals = (globals: readonly GlobalFlag[], processEnv: ProcessEnv): Readonly<Record<string, unknown>> =>
   Object.fromEntries(
     globals.flatMap((flag) => {
-      const raw = flag.env === undefined ? undefined : processEnv[flag.env]?.trim();
+      const raw =
+        flag.env === undefined || !Object.hasOwn(processEnv, flag.env) ? undefined : processEnv[flag.env]?.trim();
       if (raw === undefined || raw === '') return [];
       return [[flag.key, flag.type === 'boolean' ? TRUE.has(raw.toLowerCase()) : raw] as const];
     }),

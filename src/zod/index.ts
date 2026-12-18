@@ -10,7 +10,9 @@ export interface FromZodOptions {
 const at = (value: unknown, path: readonly PropertyKey[]): unknown =>
   path.reduce<unknown>(
     (current, key) =>
-      typeof current === 'object' && current !== null ? (current as Record<PropertyKey, unknown>)[key] : undefined,
+      typeof current === 'object' && current !== null && Object.hasOwn(current, key)
+        ? (current as Record<PropertyKey, unknown>)[key]
+        : undefined,
     value,
   );
 
@@ -31,7 +33,8 @@ export const fromZod = (schema: z.ZodObject, options: FromZodOptions = {}): ArgS
         ok: false,
         issues: result.error.issues.map((issue) => {
           const field = issue.path.map(String).join('.') || '(root)';
-          return issue.code === 'invalid_type' && at(input, issue.path) === undefined
+          return (issue.code === 'invalid_type' || issue.code === 'invalid_value') &&
+            at(input, issue.path) === undefined
             ? missingIssue(field, translator)
             : invalidIssue(field, issue.message, translator);
         }),

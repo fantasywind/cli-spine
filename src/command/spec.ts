@@ -1,3 +1,5 @@
+import { CommandDefinitionError } from './errors.js';
+import { FORBIDDEN_KEYS } from './rules.js';
 import { createMessages, createTranslator } from '../i18n/index.js';
 import type {
   ArgSpec,
@@ -13,7 +15,10 @@ const ENGLISH: IssueTranslator = createTranslator('cli', createMessages('en'));
 
 /** kebab-case flag name for a property name. */
 export const kebab = (key: string): string =>
-  key.replace(/[A-Z]/g, (char) => `-${char.toLowerCase()}`).replace(/_/g, '-');
+  key
+    .replace(/[A-Z]/g, (char, offset: number) => (offset === 0 ? char.toLowerCase() : `-${char.toLowerCase()}`))
+    .replace(/_/g, '-')
+    .replace(/^-+/, '');
 
 export const missingIssue = (field: string, translator: IssueTranslator = ENGLISH): string =>
   translator.t('usage.missingRequired', { field });
@@ -52,12 +57,25 @@ const typeOfProperty = (property: JsonSchemaProperty): FieldType => {
   }
 };
 
-const enumOf = (property: JsonSchemaProperty): readonly string[] | null => {
-  const source = property.type === 'array' && property.items !== undefined ? property.items : property;
-  const values = source.enum ?? (typeof source.const === 'string' ? [source.const] : undefined);
-  return values !== undefined && values.length > 0 && values.every((value) => typeof value === 'string')
-    ? (values as readonly string[])
+const stringsOf = (values: readonly unknown[] | undefined): readonly string[] | null => {
+  const live = values?.filter((value) => value !== null);
+  return live !== undefined && live.length > 0 && live.every((value) => typeof value === 'string')
+    ? (live as readonly string[])
     : null;
+};
+
+const enumOf = (property: JsonSchemaProperty): readonly string[] | null => {
+  const variants = property.anyOf ?? property.oneOf;
+  if (variants !== undefined) {
+    const live = nonNull(variants);
+    const only = live.length === 1 ? live[0] : undefined;
+    if (only !== undefined) return enumOf(only);
+    const lists = live.map(enumOf);
+    return live.length > 1 && lists.every((list) => list !== null) ? lists.flatMap((list) => list ?? []) : null;
+  }
+  const isArray = Array.isArray(property.type) ? property.type.includes('array') : property.type === 'array';
+  if (isArray) return property.items === undefined ? null : enumOf(property.items);
+  return stringsOf(property.enum ?? (typeof property.const === 'string' ? [property.const] : undefined));
 };
 
 export interface FieldOptions {
@@ -68,8 +86,10 @@ export interface FieldOptions {
 /** Fields of an object JSON Schema, in property order. */
 export const fieldsFromJsonSchema = (schema: JsonObjectSchema, options: FieldOptions = {}): readonly FieldInfo[] => {
   const required = new Set(schema.required ?? []);
+  const forbidden = Object.keys(schema.properties ?? {}).find((key) => FORBIDDEN_KEYS.has(key));
+  if (forbidden !== undefined) throw new CommandDefinitionError(`"${forbidden}" cannot be a field key.`);
   return Object.entries(schema.properties ?? {}).map(([key, property]) => {
-    const short = options.shorts?.[key];
+    const short = options.shorts !== undefined && Object.hasOwn(options.shorts, key) ? options.shorts[key] : undefined;
     return {
       key,
       flag: kebab(key),
@@ -128,7 +148,7 @@ export const fromJsonSchema = (schema: JsonObjectSchema, options: FieldOptions =
     jsonSchema: () => schema,
     validate: (input, translator = ENGLISH): ValidationResult => {
       const step = fields.map((field) => {
-        const given = input[field.key];
+        const given = Object.hasOwn(input, field.key) ? input[field.key] : undefined;
         if (given === undefined || given === null) {
           if (field.defaultValue !== undefined) return { entry: [field.key, field.defaultValue] as const, issue: null };
           return { entry: null, issue: field.required ? missingIssue(field.key, translator) : null };

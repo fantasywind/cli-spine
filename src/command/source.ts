@@ -73,7 +73,7 @@ export const cachedListSource = <Ctx, Item, Meta, Env = undefined>(
       )
         return null;
       const meta = options.decodeMeta(parsed['meta']);
-      const items = (parsed['items'] as readonly unknown[]).map(options.decodeItem);
+      const items = (parsed['items'] as readonly unknown[]).map((item) => options.decodeItem(item));
       if (meta === null || items.some((item) => item === null)) return null;
       const cache: CachedList<Item, Meta> = {
         format: 1,
@@ -91,11 +91,24 @@ export const cachedListSource = <Ctx, Item, Meta, Env = undefined>(
     kind: 'remote',
     load: async (ctx: LoadContext<Env>) => {
       const cache = await readCache(ctx.env);
-      const snapshot: CachedListSnapshot<Item, Meta> =
-        cache === null
-          ? { ...options.fallback(ctx.env), savedAt: null, fromCache: false }
-          : { items: cache.items, meta: cache.meta, savedAt: cache.savedAt, fromCache: true };
-      return options.toCommands(snapshot, ctx.env);
+      const fromFallback = (): CachedListSnapshot<Item, Meta> => ({
+        ...options.fallback(ctx.env),
+        savedAt: null,
+        fromCache: false,
+      });
+      if (cache === null) return options.toCommands(fromFallback(), ctx.env);
+      try {
+        return options.toCommands(
+          { items: cache.items, meta: cache.meta, savedAt: cache.savedAt, fromCache: true },
+          ctx.env,
+        );
+      } catch (error) {
+        // A cache that does not turn into valid commands is a cache miss too.
+        ctx.warn?.(
+          `Source ${options.id}: the cached list was not usable (${error instanceof Error ? error.message : String(error)}); using the built-in list.`,
+        );
+        return options.toCommands(fromFallback(), ctx.env);
+      }
     },
     save: async (cacheKey, items, meta) => {
       const body: CachedList<Item, Meta> = {

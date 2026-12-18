@@ -1,5 +1,6 @@
 import { CommandDefinitionError } from './errors.js';
 import type { GlobalFlag } from './globals.js';
+import { fieldProblem, pathProblem } from './rules.js';
 import type { CommandDefinition } from './types.js';
 
 export interface RegistryEntry<Ctx> {
@@ -60,6 +61,11 @@ const distance = (a: string, b: string): number =>
 
 const problemWith = <Ctx>(command: CommandDefinition<Ctx>, options: RegistryOptions): string | null => {
   const label = keyOf(command.path);
+  const badPath =
+    pathProblem(command.path, 'Command path') ??
+    (command.aliases ?? []).map((alias) => pathProblem(alias, `Alias of "${label}"`)).find((p) => p !== null) ??
+    null;
+  if (badPath !== null) return badPath;
   const reserved = options.reservedWords ?? [];
   const word = pathsOf(command).find((path) => reserved.includes(path[0] ?? ''));
   if (word !== undefined) return `Command "${label}" starts with the reserved word "${word[0]}".`;
@@ -74,6 +80,8 @@ const problemWith = <Ctx>(command: CommandDefinition<Ctx>, options: RegistryOpti
   const seenFlags = new Set<string>();
   const seenShorts = new Set<string>();
   for (const field of fields) {
+    const bad = fieldProblem(label, field);
+    if (bad !== null) return bad;
     if (seenFlags.has(field.flag)) return `Command "${label}": flag --${field.flag} is defined twice.`;
     seenFlags.add(field.flag);
     if (field.short !== undefined) {

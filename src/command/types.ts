@@ -134,6 +134,8 @@ export interface LoadContext<Env> {
   readonly purpose: 'help' | 'dispatch' | 'mcp';
   /** What the tool's `loadContext` returned: light, and must not read credentials. */
   readonly env: Env;
+  /** Report a problem that does not stop loading (the same channel as `onSourceWarning`). */
+  readonly warn?: (message: string) => void;
 }
 
 /**
@@ -178,7 +180,13 @@ export interface RunCliOptions<Ctx, Env = undefined> {
   readonly version: string;
   readonly sources: CommandSource<Ctx, Env> | readonly CommandSource<Ctx, Env>[];
   readonly globalFlags?: readonly GlobalFlagSpec[];
-  /** Light context for loading sources. Gets the tool's own global flags; must not read credentials. */
+  /**
+   * Light context for loading sources. Gets the tool's own global flags; must not read credentials.
+   *
+   * It runs before the command is known, so it sees the first pass's values:
+   * a flag the matched command later shadows (through `shadowGlobals` or a
+   * field of the same name) is still read here as the tool's global flag.
+   */
   readonly loadContext?: (globals: Readonly<Record<string, unknown>>) => Env | Promise<Env>;
   /** Context for running a command; sees the parsed input and the command. */
   readonly createContext: (

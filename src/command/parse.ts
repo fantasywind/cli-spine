@@ -1,6 +1,6 @@
 import { usageError } from '../errors/index.js';
 import type { Translator } from '../i18n/index.js';
-import { FORMAT_SYNONYM, type GlobalFlag } from './globals.js';
+import { FORMAT_SYNONYM, type BuiltinFlag, type GlobalFlag } from './globals.js';
 import type { CommandDefinition, FieldInfo, FieldType, ParseIo } from './types.js';
 
 type Sink = { readonly kind: 'field' | 'global' | 'builtin'; readonly key: string };
@@ -12,6 +12,8 @@ export interface FlagSlot {
   readonly sink: Sink;
   /** Consumed (with its value) but not recorded. */
   readonly skip?: boolean;
+  /** Consumed with its value (same boundary as any other slot) but handed on untouched in `rest`, unconverted. */
+  readonly passthrough?: boolean;
 }
 
 export interface RestToken {
@@ -26,12 +28,19 @@ export interface ParsedTokens {
   readonly positionals: readonly string[];
   /** Tokens that were not recognised (not parsed in `strict` mode), with their place in the input. */
   readonly rest: readonly RestToken[];
+  /** A `--` separator was met. */
+  readonly separator: boolean;
 }
 
 /** `strict`: unknown flags fail; `strip`: unknown tokens pass through; `scan`: like strip, and bad values pass through too. */
 export type ParseMode = 'strict' | 'strip' | 'scan';
 
 const OUTPUTS: readonly string[] = ['table', 'json'];
+
+/** Own data property, so a key like `__proto__` can never reach the prototype. */
+const put = (target: Record<string, unknown>, key: string, value: unknown): void => {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+};
 
 const convert = (type: FieldType, raw: string, flag: string, t: Translator): unknown => {
   switch (type) {
@@ -43,7 +52,7 @@ const convert = (type: FieldType, raw: string, flag: string, t: Translator): unk
     }
     case 'integer': {
       const value = Number(raw);
-      if (raw.trim() === '' || !Number.isInteger(value))
+      if (raw.trim() === '' || !Number.isSafeInteger(value))
         throw usageError(t.t('usage.invalidInteger', { flag, value: raw }));
       return value;
     }
@@ -64,10 +73,11 @@ const convert = (type: FieldType, raw: string, flag: string, t: Translator): unk
   }
 };
 
-export const fieldSlot = (field: FieldInfo): FlagSlot => ({
+export const fieldSlot = (field: FieldInfo, passthrough = false): FlagSlot => ({
   name: field.flag,
   type: field.type,
   sink: { kind: 'field', key: field.key },
+  ...(passthrough ? { passthrough } : {}),
   ...(field.short === undefined ? {} : { short: field.short }),
 });
 
@@ -82,7 +92,11 @@ export const globalSlot = (flag: GlobalFlag, skip = false): FlagSlot => ({
   ...(skip ? { skip } : {}),
 });
 
-/** Slots for the flags the first pass looks at: the tool's own, plus `--output` / `--format` just to step over them. */
+/**
+ * Slots for the flags the first pass looks at: the tool's own, plus the
+ * built-ins (`--output` / `--format`, help, version, yes) just to step over
+ * them, in any spelling the flag syntax allows.
+ */
 export const scanSlots = (globals: readonly GlobalFlag[]): readonly FlagSlot[] =>
   globals.flatMap((flag) =>
     flag.builtin === null
@@ -97,29 +111,36 @@ export const scanSlots = (globals: readonly GlobalFlag[]): readonly FlagSlot[] =
               skip: true,
             },
           ]
-        : [],
+        : [globalSlot(flag, true)],
   );
 
-/** Slots for every global flag, for reading help / version / format when no command matched. */
-export const allGlobalSlots = (globals: readonly GlobalFlag[]): readonly FlagSlot[] => [
-  ...globals.map((flag) => globalSlot(flag)),
+/** Slots for every global flag but those in `exclude`, for reading help / version / format when no command matched. */
+export const allGlobalSlots = (
+  globals: readonly GlobalFlag[],
+  exclude: readonly BuiltinFlag[] = [],
+): readonly FlagSlot[] => [
+  ...globals.filter((flag) => flag.builtin === null || !exclude.includes(flag.builtin)).map((flag) => globalSlot(flag)),
   { name: FORMAT_SYNONYM, type: 'string', sink: { kind: 'global', key: 'output' } },
 ];
 
-/** Slots while parsing one command: its own fields, then the global flags it has not shadowed. */
+/**
+ * Slots while parsing one command: its own fields, then the global flags it
+ * has not shadowed. With `passthrough` (a command that reads its own input)
+ * the fields only mark where a value belongs to a flag; they are not read.
+ */
 export const commandSlots = <Ctx>(
   command: CommandDefinition<Ctx>,
   globals: readonly GlobalFlag[],
-  withFields: boolean,
+  passthrough = false,
 ): readonly FlagSlot[] => {
   const shadowed = new Set(command.shadowGlobals ?? []);
-  const fields = withFields ? command.args.fields.map(fieldSlot) : [];
+  const fields = command.args.fields.map((field) => fieldSlot(field, passthrough));
   const kept = globals.filter(
     (flag) => !shadowed.has(flag.name) && (flag.builtin !== 'yes' || command.confirm === 'destructive'),
   );
   // From the declared fields even when a custom parser reads them, so a field
   // called `format` is never taken for the `--output` synonym.
-  const fieldFlags = new Set(command.args.fields.map((field) => fieldSlot(field).name));
+  const fieldFlags = new Set(command.args.fields.map((field) => field.flag));
   const synonym: readonly FlagSlot[] =
     shadowed.has(FORMAT_SYNONYM) || fieldFlags.has(FORMAT_SYNONYM)
       ? []
@@ -142,6 +163,7 @@ export const parseTokens = (tokens: readonly string[], options: ParseTokensOptio
   const byShort = new Map(slots.flatMap((slot) => (slot.short === undefined ? [] : [[slot.short, slot] as const])));
   const input: Record<string, unknown> = {};
   const globals: Record<string, unknown> = {};
+  let separator = false;
   const builtin = { help: false, version: false, yes: false };
   const positionals: string[] = [];
   const rest: RestToken[] = [];
@@ -155,6 +177,7 @@ export const parseTokens = (tokens: readonly string[], options: ParseTokensOptio
     const token = tokens[index] ?? '';
     index += 1;
     if (token === '--') {
+      separator = true;
       const after = tokens.slice(index);
       if (mode === 'strict') positionals.push(...after);
       else [token, ...after].forEach((item, offset) => keep(item, start + offset));
@@ -183,6 +206,13 @@ export const parseTokens = (tokens: readonly string[], options: ParseTokensOptio
       keep(token, start);
       continue;
     }
+    if (slot.passthrough === true) {
+      const following = tokens[index];
+      const valued = slot.type !== 'boolean' && inline === undefined && following !== undefined;
+      if (valued && !following.startsWith('--')) index += 1;
+      tokens.slice(start, index).forEach((item, offset) => keep(item, start + offset));
+      continue;
+    }
     try {
       const next = tokens[index];
       const takesNext = slot.type !== 'boolean' && inline === undefined;
@@ -203,18 +233,21 @@ export const parseTokens = (tokens: readonly string[], options: ParseTokensOptio
         throw usageError(t.t('usage.invalidOutput', { value: String(value) }));
       }
       if (slot.sink.kind === 'builtin') builtin[slot.sink.key as 'help' | 'version' | 'yes'] = value === true;
-      else if (slot.sink.kind === 'global') globals[slot.sink.key] = value;
+      else if (slot.sink.kind === 'global') put(globals, slot.sink.key, value);
       else
-        input[slot.sink.key] =
+        put(
+          input,
+          slot.sink.key,
           slot.type === 'string[]'
-            ? [...((input[slot.sink.key] as readonly unknown[] | undefined) ?? []), value]
-            : value;
+            ? [...(Object.hasOwn(input, slot.sink.key) ? (input[slot.sink.key] as readonly unknown[]) : []), value]
+            : value,
+        );
     } catch (error) {
       if (mode !== 'scan') throw error;
       tokens.slice(start, index).forEach((item, offset) => keep(item, start + offset));
     }
   }
-  return { input, globals, builtin, positionals, rest };
+  return { input, globals, builtin, positionals, rest, separator };
 };
 
 export interface ParseOptions {
@@ -263,7 +296,10 @@ const bindPositionals = <Ctx>(
  * Turn the tokens after the command path into its input. Only converts
  * types: required fields and enums are checked later, once middleware has had
  * its say. A command with `parseInput` gets whatever is left after the global
- * flags are taken out.
+ * flags are taken out; its own flags travel with their values untouched, split
+ * where the first pass splits them. With `--help` nothing is read into input
+ * (and `parseInput` never runs); with `--version` the tokens are still
+ * checked, but `parseInput` does not run.
  */
 export const parseArgs = async <Ctx>(
   command: CommandDefinition<Ctx>,
@@ -273,18 +309,23 @@ export const parseArgs = async <Ctx>(
   const label = command.path.join(' ');
   const custom = command.parseInput !== undefined;
   const parsed = parseTokens(tokens, {
-    slots: commandSlots(command, options.globals, !custom),
+    slots: commandSlots(command, options.globals, custom),
     mode: custom ? 'strip' : 'strict',
     command: label,
     translator: options.translator,
   });
-  const input =
+  const asked = parsed.builtin.help || parsed.builtin.version;
+  const input: Readonly<Record<string, unknown>> =
     command.parseInput === undefined
-      ? { ...parsed.input, ...bindPositionals(command, parsed.positionals, options.translator) }
-      : await command.parseInput(
-          parsed.rest.map((item) => item.token),
-          options.io,
-        );
+      ? parsed.builtin.help
+        ? {}
+        : { ...parsed.input, ...bindPositionals(command, parsed.positionals, options.translator) }
+      : asked
+        ? {}
+        : await command.parseInput(
+            parsed.rest.map((item) => item.token),
+            options.io,
+          );
   return {
     input,
     globals: parsed.globals,

@@ -249,3 +249,54 @@ describe('localSource and composeSources', () => {
     expect(composeSources([early], { onConflict: 'error' }).kind).toBe('local');
   });
 });
+
+describe('cachedListSource: bad cache and decodeItem', () => {
+  const memory = (stored: string | null): StorageBackend =>
+    ({ kind: 'memory', read: async () => stored, write: async () => undefined }) as unknown as StorageBackend;
+  const cache = JSON.stringify({ format: 1, savedAt: 'x', meta: { server: 's' }, items: [{ name: 'bad name' }] });
+  const make = (
+    stored: string | null,
+    toCommands: (fromCache: boolean) => readonly CommandDefinition<Ctx>[],
+    decodeItem: (raw: unknown) => Item | null = (raw) => raw as Item,
+  ): ReturnType<typeof cachedListSource<Ctx, Item, Meta, Env>> =>
+    cachedListSource<Ctx, Item, Meta, Env>({
+      id: 'remote-tools',
+      storage: memory(stored),
+      cacheKey: () => 'k',
+      decodeItem,
+      decodeMeta: (raw) => raw as Meta,
+      isValid: () => true,
+      fallback: () => ({ items: [{ name: 'builtin' }], meta: { server: 'none' } }),
+      toCommands: (snapshot) => toCommands(snapshot.fromCache),
+    });
+
+  it('falls back and warns when the cached list does not become commands', async () => {
+    const warnings: string[] = [];
+    const source = make(cache, (fromCache) => {
+      if (fromCache) throw new CommandDefinitionError('Command path must be words');
+      return [command('builtin')];
+    });
+    const list = await source.load({ ...load(), warn: (message) => void warnings.push(message) });
+    expect(names(list)).toEqual(['tool builtin']);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('remote-tools');
+  });
+
+  it('still throws when the built-in list itself is bad', async () => {
+    const source = make(null, () => {
+      throw new CommandDefinitionError('broken');
+    });
+    await expect(source.load(load())).rejects.toThrow('broken');
+  });
+
+  it('hands decodeItem only the item', async () => {
+    const seen: number[] = [];
+    const source = make(
+      cache,
+      () => [command('x')],
+      ((...args: unknown[]): Item => (seen.push(args.length), args[0] as Item)) as (raw: unknown) => Item | null,
+    );
+    await source.load(load());
+    expect(seen).toEqual([1]);
+  });
+});
