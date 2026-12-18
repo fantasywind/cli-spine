@@ -130,7 +130,7 @@ describe('redaction', () => {
 
 describe('redaction: round-4 cases', () => {
   it.each([
-    ['https://alice@corp.com:Secret123@proxy:8080/x', 'https://[redacted]@proxy:8080/x'],
+    ['https://alice@example.com:Secret123@proxy:8080/x', 'https://[redacted]@proxy:8080/x'],
     ['https://user:p@ss@host/', 'https://[redacted]@host/'],
     ['?access-token=a1&oauth2_token=b2', '?access-token=[redacted]&oauth2_token=[redacted]'],
     ['refresh_token=r1&grant_type=refresh_token', 'refresh_token=[redacted]&grant_type=refresh_token'],
