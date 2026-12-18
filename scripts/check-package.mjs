@@ -70,12 +70,17 @@ if (!esmCore.isCliError(new cjsCore.CliError('X', 'm'))) throw new Error('brand 
     `${consumer}\nimport { createErrorMap } from '${pkg.name}';\nexport const map = createErrorMap('standard', { X: { exitCode: 3 } });\n`,
   );
   mkdirSync(join(app, 'node_modules', '@types'), { recursive: true });
-  cpSync(join(root, 'node_modules', '@types', 'node'), join(app, 'node_modules', '@types', 'node'), {
-    recursive: true,
-    dereference: true,
-  });
-  const undici = join(realpathSync(join(root, 'node_modules', '@types', 'node')), '..', '..', 'undici-types');
-  cpSync(undici, join(app, 'node_modules', 'undici-types'), { recursive: true, dereference: true });
+  // npm prunes what it did not install, so these are copied again after every install.
+  const copyNodeTypes = () => {
+    mkdirSync(join(app, 'node_modules', '@types'), { recursive: true });
+    cpSync(join(root, 'node_modules', '@types', 'node'), join(app, 'node_modules', '@types', 'node'), {
+      recursive: true,
+      dereference: true,
+    });
+    const undici = join(realpathSync(join(root, 'node_modules', '@types', 'node')), '..', '..', 'undici-types');
+    cpSync(undici, join(app, 'node_modules', 'undici-types'), { recursive: true, dereference: true });
+  };
+  copyNodeTypes();
   const configs = {
     'tsconfig.cjs.json': {
       compilerOptions: {
@@ -109,6 +114,50 @@ if (!esmCore.isCliError(new cjsCore.CliError('X', 'm'))) throw new Error('brand 
   for (const [file, config] of Object.entries(configs)) {
     writeFileSync(join(app, file), JSON.stringify(config));
     run(process.execPath, [tsc, '-p', file], app);
+  }
+  // With the optional peers installed, the MCP and zod entry points load and
+  // work from CommonJS too (the CJS build turns `import()` into `require`).
+  const peers = ['zod', '@modelcontextprotocol/sdk'].map((name) => `${name}@${pkg.devDependencies[name]}`);
+  run('npm', ['install', '--silent', '--no-audit', '--no-fund', ...peers], app);
+  copyNodeTypes();
+  const peerCheck = (imports) => `${imports}
+const ns = core.defineNamespace({ name: 'demo', envPrefix: 'DEMO' });
+const cmd = command.defineCommand({ path: ['hi'], summary: 'hi', args: zodSpec.fromZod(z.object({ name: z.string() })), mcp: true, execute: async (input) => ({ data: input }) });
+const server = await mcp.createMcpServer({ namespace: ns, version: '1.0.0', commands: [cmd], createContext: () => ({}), errorMap: core.createErrorMap('standard'), messages: core.createMessages('en') });
+if (typeof server.connect !== 'function') throw new Error('no MCP server');
+`;
+  const req = (name) => `require('${name}')`;
+  writeFileSync(
+    join(app, 'peers.cjs'),
+    `(async () => {\n${peerCheck(
+      `const core = ${req(pkg.name)}; const command = ${req(`${pkg.name}/command`)}; const mcp = ${req(`${pkg.name}/mcp`)}; const zodSpec = ${req(`${pkg.name}/zod`)}; const { z } = require('zod');`,
+    )}})().catch((error) => { console.error(error); process.exit(1); });\n`,
+  );
+  writeFileSync(
+    join(app, 'peers.mjs'),
+    peerCheck(
+      `import * as core from '${pkg.name}'; import * as command from '${pkg.name}/command'; import * as mcp from '${pkg.name}/mcp'; import * as zodSpec from '${pkg.name}/zod'; import { z } from 'zod';`,
+    ),
+  );
+  run(process.execPath, ['peers.cjs'], app);
+  run(process.execPath, ['peers.mjs'], app);
+  // Types of the peer entry points under both consumer setups.
+  writeFileSync(
+    join(app, 'peer-consumer.ts'),
+    `import { fromZod } from '${pkg.name}/zod';\nimport { createMcpServer } from '${pkg.name}/mcp';\nimport { z } from 'zod';\nexport const spec = fromZod(z.object({ a: z.string() }));\nexport const make: typeof createMcpServer = createMcpServer;\n`,
+  );
+  for (const [file, config] of Object.entries(configs)) {
+    const peerFile = file.replace('.json', '.peers.json');
+    writeFileSync(
+      join(app, peerFile),
+      JSON.stringify({
+        ...config,
+        // The SDK's own declarations need DOM types; only ours are checked strictly.
+        compilerOptions: { ...config.compilerOptions, skipLibCheck: true },
+        files: ['peer-consumer.ts'],
+      }),
+    );
+    run(process.execPath, [tsc, '-p', peerFile], app);
   }
   process.stdout.write(
     `package check passed: ${names.length} subpaths (import, require, dual-package, cjs/node10 and nodenext typecheck, MCP and zod with peers)\n`,
