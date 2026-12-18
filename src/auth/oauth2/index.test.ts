@@ -417,6 +417,24 @@ describe('option checks', () => {
   it('refuses a refresh margin that is not a finite number', () => {
     expect(() => make({ refreshMarginMs: Number.NaN })).toThrow(RangeError);
   });
+
+  it.each([[[]], [[0]], [[70_000]], [[1.5]]])('refuses ports %j', (ports) => {
+    expect(() => make({ ports })).toThrow(RangeError);
+  });
+
+  it('reports a body cut off mid-read as a failed refresh, not a bad response', async () => {
+    const broken = new Response(
+      new ReadableStream({
+        start(controller): void {
+          controller.error(new Error('socket hang up'));
+        },
+      }),
+      { status: 200 },
+    );
+    const { provider } = make({ fetch: async () => broken });
+    const caught = await failure(provider.refresh.refresh(cred(), signal()));
+    expect(codeOf(caught)).toBe('REFRESH_FAILED');
+  });
 });
 
 describe('refresh', () => {
@@ -526,9 +544,12 @@ describe('refresh', () => {
           ),
         ),
       ),
-    ).toBe('OAUTH_INSECURE_ENDPOINT');
+    ).toBe('OAUTH_FOREIGN_ENDPOINT');
+    // Same origin as the base URL but with credentials in it.
+    const withUser = cred({ tokenEndpoint: `${base.replace('http://', 'http://u:p@')}/token` });
+    expect(codeOf(await failure(refresh(provider, withUser)))).toBe('OAUTH_INSECURE_ENDPOINT');
     expect(codeOf(await failure(refresh(provider, cred({ tokenEndpoint: 'nonsense' }))))).toBe(
-      'OAUTH_INSECURE_ENDPOINT',
+      'OAUTH_FOREIGN_ENDPOINT',
     );
     expect(codeOf(await failure(refresh(provider, cred({ resource: 'nonsense' }))))).toBe('OAUTH_FOREIGN_ENDPOINT');
     expect(recorded).toHaveLength(0);

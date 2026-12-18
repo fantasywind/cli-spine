@@ -194,6 +194,7 @@ export interface LogoutOptions<C> {
 
 export const logout = async <C>(options: LogoutOptions<C>): Promise<{ readonly removed: boolean }> => {
   const { provider, store, profile } = options;
+  positiveMs(options.requestTimeoutMs, 'requestTimeoutMs');
   const previous = await store.transact(async (tx) => {
     const old = tx.read(profile);
     if (old !== null) tx.remove(profile);

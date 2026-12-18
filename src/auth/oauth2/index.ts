@@ -64,9 +64,19 @@ const reasonOf = (error: unknown): string => {
 };
 const stripSlash = (value: string): string => value.replace(/\/+$/, '');
 
-const readJson = async (response: Response): Promise<Json | null> => {
+/**
+ * The body as a JSON object; `null` when it is not one. A body cut off by a
+ * timeout or a dropped connection is a failure of the request, not of the format.
+ */
+const readJson = async (response: Response, failure: (reason: string) => Error): Promise<Json | null> => {
+  let text: string;
   try {
-    const body: unknown = await response.json();
+    text = await response.text();
+  } catch (error) {
+    throw failure(reasonOf(error));
+  }
+  try {
+    const body: unknown = JSON.parse(text);
     return typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Json) : null;
   } catch {
     return null;
@@ -89,6 +99,11 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
   const t = options.translator ?? createTranslator('cli', createMessages('en'));
   const doFetch = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
+  if (
+    options.ports.length === 0 ||
+    !options.ports.every((port) => Number.isInteger(port) && port >= 1 && port <= 65_535)
+  )
+    throw new RangeError('ports must be a non-empty list of port numbers from 1 to 65535');
   const marginMs = options.refreshMarginMs ?? 60_000;
   if (!(Number.isFinite(marginMs) && marginMs >= 0))
     throw new RangeError('refreshMarginMs must be a finite number, zero or more');
@@ -168,7 +183,7 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
       new CliError('OAUTH_DISCOVERY_FAILED', t.t('oauth.discoveryFailed', { url, reason }), { details: { url } });
     const response = await send(url, { headers: { accept: 'application/json' }, signal }, failure);
     if (!response.ok) throw failure(`HTTP ${response.status}`);
-    const body = await readJson(response);
+    const body = await readJson(response, failure);
     if (body === null) throw failure('not a JSON object');
     return body;
   };
@@ -250,7 +265,7 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
       failure,
     );
     if (!response.ok) throw failure(`HTTP ${response.status}`);
-    const body = await readJson(response);
+    const body = await readJson(response, failure);
     if (body === null) throw failure('not a JSON object');
     return requireString(body, 'client_id');
   };
@@ -303,22 +318,33 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
     isDeadGrant: (error) => isCliError(error) && error.code === 'REFRESH_FAILED' && error.details['deadGrant'] === true,
     refresh: async (credential, signal) => {
       // The stored endpoint receives the refresh token: it must still be ours.
+      // Both come from the credentials file; the base URL is the one the user trusts now.
       const endpoint = credential.tokenEndpoint;
-      const target = assertSecure(endpoint);
-      const resourceOrigin = (() => {
+      assertSecure(options.baseUrl);
+      const originOf = (value: string): string | undefined => {
         try {
-          return new URL(credential.resource).origin;
+          return new URL(value).origin;
         } catch {
           return undefined;
         }
-      })();
-      // Both come from the credentials file; the base URL is the one the user trusts now.
-      assertSecure(options.baseUrl);
-      if (target.origin !== origin || resourceOrigin !== origin) {
-        throw new CliError('OAUTH_FOREIGN_ENDPOINT', t.t('oauth.foreignEndpoint', { origin, keys: 'token_endpoint' }), {
-          details: { keys: ['token_endpoint'], url: endpoint },
-        });
+      };
+      const foreign = (
+        [
+          ['token_endpoint', endpoint],
+          ['resource', credential.resource],
+        ] as const
+      )
+        .filter(([, value]) => originOf(value) !== origin)
+        .map(([key]) => key);
+      if (foreign.length > 0) {
+        throw new CliError(
+          'OAUTH_FOREIGN_ENDPOINT',
+          t.t('oauth.foreignEndpoint', { origin, keys: foreign.join(', ') }),
+          { details: { keys: foreign, url: endpoint } },
+        );
       }
+      assertTrusted(endpoint, 'token_endpoint');
+      assertTrusted(credential.resource, 'resource');
       let response: Response;
       try {
         response = await doFetch(endpoint, {
@@ -346,7 +372,11 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
           details: { endpoint },
         });
       }
-      const body = await readJson(response);
+      const body = await readJson(
+        response,
+        (reason) =>
+          new CliError('REFRESH_FAILED', t.t('refresh.network', { endpoint, reason }), { details: { endpoint } }),
+      );
       if (!response.ok) {
         const oauthError = oauthErrorOf(body);
         const deadGrant =
@@ -426,7 +456,7 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
         },
         failure,
       );
-      const body = await readJson(response);
+      const body = await readJson(response, failure);
       if (!response.ok) {
         const oauthError = oauthErrorOf(body);
         throw new CliError(

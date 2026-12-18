@@ -83,6 +83,12 @@ const shutdown = (server: Server): void => {
  */
 export const listenLoopback = async (options: LoopbackOptions): Promise<LoopbackListener> => {
   if (options.state === '') throw new RangeError('state must not be empty');
+  if (
+    options.ports !== 'random' &&
+    (options.ports.length === 0 ||
+      !options.ports.every((port) => Number.isInteger(port) && port >= 1 && port <= 65_535))
+  )
+    throw new RangeError("ports must be 'random' or a non-empty list of port numbers from 1 to 65535");
   if (options.timeoutMs !== undefined && !(Number.isFinite(options.timeoutMs) && options.timeoutMs > 0))
     throw new RangeError('timeoutMs must be a positive finite number');
   if (options.callbackPath !== undefined && !options.callbackPath.startsWith('/'))
