@@ -410,10 +410,13 @@ runCli<Ctx, Env = undefined>(argv: readonly string[], options: {
 **路由與 help**：
 
 - 比對：最長路徑優先、別名路徑等價。`<cli> help [path]` 與 `<cli> <cmd> --help` 直接輸出 help，不呼叫任何解析器；`<cli> <group>` 輸出群組 help；沒有指令詞時輸出 root help。help 輸出到 `OutputSpec.helpStream`。
-- 不執行指令的路徑（root help、群組 help、`help <path>`、`--version`）也嚴格檢查其餘 token：未知旗標、無效的 `--output`、多餘參數、孤立的 `--` 一律 `USAGE`；這些路徑不接受 `--yes`，印 help 時不接受 `--version`。`--help` 優先於 `--version`。
+- 明示 `--help` 時刻意寬容，不檢查其餘 token（方便在打到一半的指令後補 `--help`）。
+- 其餘不執行指令的路徑（root help、群組 help、`help <path>`、`--version`）嚴格檢查其餘 token：未知旗標、無效的 `--output`、多餘參數、孤立的 `--` 一律 `USAGE`；這些路徑不接受 `--yes`，印 help 時不接受 `--version`。`--help` 優先於 `--version`。
 - `<cli> <cmd> --version`：先以該指令的規則嚴格檢查剩餘 token（不呼叫 `parseInput`），再印版本。`<cli> <group> --version` → `USAGE`。
 - help 與 version 的偵測使用指令自己的欄位掃描，所以 `--query -h` 的 `-h` 是 `--query` 的值。有 `parseInput` 的指令，其欄位旗標連同值原樣交給 `parseInput`，不被全域旗標截走。
 - 指令前的內建開關可寫成 `--help=true`、`--no-yes` 等形式。
+- 已知限制：第一輪掃描不知道指令會遮蔽哪些全域旗標，所以夾在指令詞之間的旗標一律依全域旗標的型別跳過。指令以 `shadowGlobals` 改變某旗標的型別時，把該旗標放在完整指令路徑之後。
+- help 輸出前一律去除終端跳脫序列與控制字元（保留換行），遠端指令清單的文字不能注入終端控制碼。
 - 未知指令 → `UNKNOWN_COMMAND`，`details` 帶 `command` 與 `didYouMean`（編輯距離不超過 `max(2, ⌊長度/3⌋)` 或前綴相符，最多 3 筆）。
 - `reservedWords`：第一個指令詞在清單內時，原始 argv（未經全域解析）直接交給 `fallback`。沒有匹配到指令（含空 argv、根層 `--help`）且有 `fallback` 時也先交給它；`fallback` 回 `null` 才由 core 處理。`--version` 在沒有指令詞時直接處理，不載入 sources。`fallback` 每次執行最多呼叫一次。
 - help 版面：標頭預設 `<displayName> <version>`（`help.header` 覆寫）；列出指令、全域選項；`commandLines` 在指令下附加行；`footer` 附於 root help 末。布林欄位預設為 `true` 時顯示 `--no-<flag>`；必填與預設值以 `[required]`、`[default …]` 標示；被遮蔽的全域旗標與非 destructive 指令的 `--yes` 不列出。
@@ -529,7 +532,7 @@ interface OAuth2Credential { clientId; resource; tokenEndpoint; accessToken; ref
 - `issuer` 必須與正規化後的 `baseUrl`（去尾斜線）完全相等，否則 `OAUTH_ISSUER_MISMATCH`；缺少 `issuer`、`authorization_endpoint`、`token_endpoint`、`resource`、`client_id` 等必要欄位 → `OAUTH_INVALID_RESPONSE`。
 - 所有 endpoint 與 `resource` 必須與 `baseUrl` 同源（`OAUTH_FOREIGN_ENDPOINT`），且為 https（loopback 主機可為 http）、不含 userinfo（`OAUTH_INSECURE_ENDPOINT`）。
 - 所有請求（discovery、註冊、token、refresh）設 `redirect: 'error'`，避免 307／308 把授權碼或 refresh token 轉送到他處。discovery、註冊、交換遇連線層失敗 → `NETWORK`；其他失敗依階段轉成 `OAUTH_DISCOVERY_FAILED`、`OAUTH_REGISTRATION_FAILED`、`OAUTH_TOKEN_FAILED`。
-- **註冊**：RFC 7591 public client（`token_endpoint_auth_method: none`，`redirect_uris` 為固定埠清單 `http://127.0.0.1:<port>/callback`，`grant_types` 含 `authorization_code`、`refresh_token`）。`registration_endpoint` 選用；沒有已存 client 又沒有註冊端點 → `OAUTH_REGISTRATION_FAILED`。
+- **註冊**：RFC 7591 public client（`token_endpoint_auth_method: none`，`redirect_uris` 為固定埠清單 `http://127.0.0.1:<port>/callback`，`grant_types` 含 `authorization_code`、`refresh_token`）。`registration_endpoint` 選用；沒有已存 client 又沒有註冊端點 → `OAUTH_REGISTRATION_FAILED`。沒有註冊端點時（預先註冊的 client），`invalid_client` 不視為 client 失效，原錯誤直接回報、不清除已存的 client id。
 - **client id 生命週期**：先 `loadClientId`；新註冊的 id 先暫存，登入成功並存好憑證後由 `commit()` 才 `saveClientId`（`commit` 失敗吞掉，下次登入會重新註冊）；`invalidateClient()` 清除儲存並強制下次註冊；`forceNewClient` 同理。`isStaleClient` 承認 `OAUTH_TOKEN_FAILED` 與帶 `invalid_client`／`unauthorized_client` 的 `AUTH_DENIED`。`timeoutHint` 固定提示重新註冊。
 - **授權與交換**：RFC 7636 PKCE（S256）、RFC 8707 `resource`；授權網址保留 endpoint 原有 query。`expires_in` 須為有限且 ≥ 0 的數，否則用 3600 秒；交換回應缺 `refresh_token` → `OAUTH_INVALID_RESPONSE`；沒帶 `scope` 時用請求的 scopes。
 - **Refresh**：`needsRefresh` ＝距到期不到 `refreshMarginMs`；`sameGrant` 比對 access 與 refresh token 都相同。送出前重驗 `baseUrl`，並要求儲存的 `tokenEndpoint` 與 `resource` 都與**目前**的 `baseUrl` 同源，避免把 refresh token 送到被竄改或過時的端點（違反 → `OAUTH_FOREIGN_ENDPOINT`）。
@@ -574,11 +577,11 @@ core 內部不使用 `withRetry`：refresh、exchange、register 非冪等，一
 1. **取鎖**：依模式嘗試；未取得時先判定殘留（第 3 點），再等待 `pollMs`。接管成功（`removed`／`missing`）時立即重試，但重試前讓出事件迴圈一次。每輪檢查 `waitMs` 期限，逾時 → `LOCK_TIMEOUT`（無法搬移的殘留鎖也一樣，不忙等）。
 2. **身分**：`t:<token>` ＋ dev ＋ ino（以 bigint 讀取）；沒有 token（舊格式）為 `no-token:<pid>:dev:ino`，pid 用來區分被重用的 inode。讀 owner 時 `owner.json` 不存在就改讀 `pid` 檔，讓舊版持有者死亡時能立刻接管；`owner.json` 與 `pid` 檔指向不同程序時（owner 可能寫進了別人的鎖），兩者都不採信，只依年齡判殘留。`mkdir` 模式寫 `owner.json` 前重新確認目錄 inode 與 `pid` 檔仍是自己的。
 3. **殘留判定**：(a) owner 的 `host` 與本機相同（沒有 `host` 的舊格式視為本機）、pid 不是自己且不存在（`kill(pid, 0)` 回 `ESRCH`）；或 (b) 目錄 mtime 超過 `staleMs`。不同 host 的鎖不看 pid。
-   - **接管守衛**：「判定 → 搬移 → 刪除」在旁邊的短鎖 `<lockDir>.reclaim`（`mkdir`）之下進行，同一時間只有一個本函式庫的程序在移除鎖；守衛被占用時這輪不接管、照常等待。守衛只持有幾個 system call 的時間，當機留下的守衛超過 `clamp(staleMs/4, 250 ms, 5 s)` 就被清掉。釋放自己的鎖也先取守衛（取不到就在上述時限後照常釋放）。
+   - **接管守衛**：「判定 → 搬移 → 刪除」在旁邊的短鎖 `<lockDir>.reclaim`（`mkdir`）之下進行，同一時間只有一個本函式庫的程序在移除鎖；守衛被占用時這輪不接管、照常等待。守衛只持有幾個 system call 的時間，守衛內有自己的 token，釋放時只刪自己的守衛；當機留下的守衛超過 `clamp(staleMs/4, 50 ms, 5 s)` 後，先搬開再確認仍舊才刪。釋放自己的鎖也先取守衛（取不到就在上述時限後照常釋放）。
    - 在守衛下重新判定，再 `rename` 到 tombstone；tombstone 身分與判定時一致**且仍屬殘留**才刪。否則就是別人的鎖：對帶 token 的鎖寫入 `disturbed` 標記後放回（放不回就留著），絕不刪除；舊格式的鎖不寫標記，以免它的 `rmdir` 釋放失敗。
    - **殘餘限制**：目錄 rename 無法做原子的「比對後交換」。未使用守衛的舊版程序、或守衛持有者停頓超過守衛時限，仍可能在一個 system call 的空窗內移動到別人的鎖；`disturbed` 標記讓受影響的持有者改判失鎖，不再寫入。要完全消除需改用 `flock`／`fcntl`，這需要原生相依，目前不採用。
 4. **心跳**：持有期間每 `heartbeatMs` 對鎖目錄 `utimes`，活著的持有者不會被判殘留。心跳前先確認身分仍是自己且沒有 `disturbed` 標記，不是就停止心跳並記為遺失。持有超過 `maxHoldMs` 停止心跳，讓卡住的持有者最終被接管。計時器 `unref`。
-5. **釋放**：只刪自己身分的鎖。釋放時鎖已不是自己的（身分不符、有 `disturbed` 標記、目錄已消失）→ `work` 結束後丟 `LOCK_LOST`（寫入可能已與他人交錯）；`work` 本身拋錯時保留原錯誤，釋放失敗不蓋掉它。
+5. **釋放**：只刪自己身分的鎖；自己的鎖帶有 `disturbed` 標記時照樣刪除（不留下擋住後續呼叫），但回報 `LOCK_LOST`。釋放時鎖已不是自己的（身分不符、有 `disturbed` 標記、目錄已消失）→ `work` 結束後丟 `LOCK_LOST`（寫入可能已與他人交錯）；`work` 本身拋錯時保留原錯誤，釋放失敗不蓋掉它。
 6. **寫入守門**：`isLockStillOwned(dir)` ＝目前流程持有、登錄表中的 token 相符、磁碟上 owner token 仍是自己、沒有 `disturbed` 標記。`CredentialStore`、`ConfigStore` 的鎖內寫入在寫之前檢查，不符丟 `LOCK_LOST`。
 7. **重入**：同一非同步流程對同一把鎖可重入。判斷依據是「`AsyncLocalStorage` 記錄的持有 token」**且**該 token 仍在全域「目前持有中」登錄表（釋放時移除）；鎖釋放後仍在跑的遺留 promise 再進鎖視為新取鎖，不會越過互斥。
 8. **巢狀**：持有一把鎖時再取另一把不同的鎖 → `LOCK_NESTED`（除非 `allowNested`）。core 自身從不巢狀取鎖；需要巢狀的呼叫端自行保證固定順序。
