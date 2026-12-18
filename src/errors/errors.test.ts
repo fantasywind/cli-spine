@@ -154,6 +154,8 @@ describe('redaction: round-4 cases', () => {
 describe('redaction: quoted and wrapped secrets', () => {
   it.each([
     ["Bearer 'secret'", 'Bearer [redacted]'],
+    ['Bearer "unterminated', 'Bearer [redacted]'],
+    ["Basic 'dXNlcjpwYXNz", 'Basic [redacted]'],
     [
       'body="refresh_token=rt_123&grant_type=refresh_token"',
       'body="refresh_token=[redacted]&grant_type=refresh_token"',

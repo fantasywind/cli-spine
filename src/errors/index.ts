@@ -131,7 +131,7 @@ export const usageError = (message: string, details?: Readonly<Record<string, un
 
 const SECRET_KEY =
   /token|secret|password|passwd|authorization|cookie|verifier|auth(orization)?[-_]?code|credential|api[-_]?key|private[-_]?key/i;
-const BEARER = /\b(Bearer|Basic)[ \t]+(?:"[^\s"]+"|'[^\s']+'|[^\s"',;)]+)/gi;
+const BEARER = /\b(Bearer|Basic)[ \t]+(?:"[^\s"]+"?|'[^\s']+'?|[^\s"',;)]+)/gi;
 // Up to the last `@` of the authority, so a password with an `@` in it is covered.
 const URL_USERINFO = /((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/)[^/\\\s?#"']+@/gi;
 // `code` and `state` only after `?`, `&` or `#`; the rest also at the start of
