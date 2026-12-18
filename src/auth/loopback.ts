@@ -183,6 +183,6 @@ export const listenLoopback = async (options: LoopbackOptions): Promise<Loopback
     port,
     redirectUri: `http://127.0.0.1:${port}${callbackPath}`,
     result,
-    close: () => finish(new CliError('CANCELLED', t.t('auth.failed', { error: 'cancelled' }))),
+    close: () => finish(new CliError('CANCELLED', t.t('auth.cancelled'))),
   };
 };

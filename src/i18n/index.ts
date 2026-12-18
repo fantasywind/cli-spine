@@ -48,6 +48,7 @@ const EN = {
   'auth.timeoutStaleClientHint': 'If the sign-in page rejected this app, register it again and retry.',
   'auth.denied': 'Sign-in was declined.',
   'auth.failed': 'Sign-in failed: {error}',
+  'auth.cancelled': 'Sign-in was cancelled',
   'auth.staleClientRetry':
     'This app is no longer registered with the server; registering again. Approve the sign-in once more.',
   'auth.portBusy': 'None of the login ports {ports} is free on 127.0.0.1.',
@@ -127,6 +128,7 @@ const ZH_TW: Messages = {
   'auth.timeoutStaleClientHint': '若授權頁顯示無法辨識此應用程式，請重新註冊後再試',
   'auth.denied': '已取消授權',
   'auth.failed': '授權失敗：{error}',
+  'auth.cancelled': '已取消登入',
   'auth.staleClientRetry': '伺服器已不認得此應用程式的註冊，正在重新註冊，請再授權一次',
   'auth.portBusy': '127.0.0.1 上的登入連接埠 {ports} 都被占用',
   'page.title': '{client}',
