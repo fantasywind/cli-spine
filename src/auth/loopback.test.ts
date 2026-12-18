@@ -204,3 +204,11 @@ describe('listenLoopback', () => {
     }
   });
 });
+
+describe('listenLoopback state', () => {
+  it('refuses an empty state', async () => {
+    await expect(
+      listenLoopback({ ports: [0], state: '', messages: createTranslator('x', createMessages('en')), clientName: 'x' }),
+    ).rejects.toThrow(RangeError);
+  });
+});

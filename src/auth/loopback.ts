@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { CliError } from '../errors/index.js';
+import { CliError, isCliError } from '../errors/index.js';
 import type { Translator } from '../i18n/index.js';
 import { sanitizeCell } from '../output/index.js';
 
@@ -82,6 +82,7 @@ const shutdown = (server: Server): void => {
  * state ends the wait and closes the server.
  */
 export const listenLoopback = async (options: LoopbackOptions): Promise<LoopbackListener> => {
+  if (options.state === '') throw new RangeError('state must not be empty');
   const t = options.messages;
   const callbackPath = options.callbackPath ?? '/callback';
   const timeoutMs = options.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS;
@@ -90,7 +91,7 @@ export const listenLoopback = async (options: LoopbackOptions): Promise<Loopback
 
   let settle: (outcome: { readonly code: string } | CliError) => void = () => undefined;
   const result = new Promise<{ readonly code: string }>((resolve, reject) => {
-    settle = (outcome) => (outcome instanceof CliError ? reject(outcome) : resolve(outcome));
+    settle = (outcome) => (isCliError(outcome) ? reject(outcome) : resolve(outcome));
   });
   result.catch(() => undefined);
 
@@ -108,7 +109,7 @@ export const listenLoopback = async (options: LoopbackOptions): Promise<Loopback
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
       'referrer-policy': 'no-referrer',
-      'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'",
+      'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
       connection: 'close',
     });
     response.end(page(options.clientName, message));
@@ -124,8 +125,8 @@ export const listenLoopback = async (options: LoopbackOptions): Promise<Loopback
     }
     const url = new URL(request.url ?? '/', `http://127.0.0.1:${port}`);
     if (url.pathname !== callbackPath) return reply(response, 404, t.t('page.notFound'));
-    if (!sameState(url.searchParams.get('state') ?? '', options.state))
-      return reply(response, 400, t.t('page.invalid'));
+    const givenState = url.searchParams.get('state');
+    if (givenState === null || !sameState(givenState, options.state)) return reply(response, 400, t.t('page.invalid'));
 
     const rawError = url.searchParams.get('error');
     if (rawError !== null && rawError !== '') {

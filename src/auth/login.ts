@@ -99,11 +99,12 @@ const authorizeOnce = async <C>(options: LoopbackLoginOptions<C>): Promise<C> =>
   });
   try {
     const url = provider.authorizeUrl({ redirectUri: listener.redirectUri, state, pkce, port: listener.port });
-    const opened = await openWithin(options.openBrowser ?? openInBrowser, url);
-    options.announce(t.t(opened ? 'auth.openedUrl' : 'auth.openUrl', { url }));
+    // The URL and the code first: opening a browser can take seconds, or fail.
+    options.announce(t.t('auth.openUrl', { url }));
     if (provider.showConfirmationCode === true) {
       options.announce(t.t('auth.confirmationCode', { code: confirmationCodeOf(pkce.challenge), port: listener.port }));
     }
+    await openWithin(options.openBrowser ?? openInBrowser, url);
     const { code } = await listener.result;
     return await provider.exchange(
       { code, verifier: pkce.verifier, redirectUri: listener.redirectUri },
@@ -163,7 +164,9 @@ export const runLoopbackLogin = async <C>(options: LoopbackLoginOptions<C>): Pro
       .then(() => provider.revoke?.(previous, requestSignal(options.requestTimeoutMs)))
       .catch(() => undefined);
   }
-  await provider.commit?.().catch(() => undefined);
+  await Promise.resolve()
+    .then(() => provider.commit?.())
+    .catch(() => undefined);
   return credential;
 };
 

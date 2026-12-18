@@ -117,7 +117,7 @@ describe('runLoopbackLogin', () => {
     const provider = fakeProvider();
     const run = login(provider, approve, { openBrowser: async (url: string) => (void browser(approve)(url), false) });
     await run;
-    expect(announced[0]).toContain('Open this URL');
+    expect(announced[0]).toContain('Sign in with the browser');
   });
 
   it('treats a browser that never answers as not opened', async () => {
@@ -132,7 +132,7 @@ describe('runLoopbackLogin', () => {
     });
     await run;
     expect(seen).not.toBe('');
-    expect(announced[0]).toContain('Open this URL');
+    expect(announced[0]).toContain('Sign in with the browser');
   }, 15_000);
 
   it('refuses a corrupt credentials file before doing anything', async () => {

@@ -437,6 +437,18 @@ describe('refresh', () => {
     });
   });
 
+  it('sends the refresh token only to the origin of the base URL in use now', async () => {
+    const other = await closedPort();
+    const foreign = cred({
+      resource: `http://127.0.0.1:${other}/api`,
+      tokenEndpoint: `http://127.0.0.1:${other}/token`,
+    });
+    const before = recorded.length;
+    expect(codeOf(await failure(refresh(make().provider, foreign)))).toBe('OAUTH_FOREIGN_ENDPOINT');
+    expect(recorded.length).toBe(before);
+    expect(codeOf(await failure(refresh(make({ baseUrl: 'ftp://x' }).provider)))).toBe('OAUTH_INSECURE_ENDPOINT');
+  });
+
   it('keeps the old refresh token and scope when the server sends none', async () => {
     behaviour.token = () => ({ status: 200, body: { access_token: 'n', expires_in: 60 } });
     const next = await refresh(make().provider);
@@ -470,8 +482,8 @@ describe('refresh', () => {
   });
 
   it('reports an unreachable endpoint as REFRESH_FAILED, not a dead grant', async () => {
-    const { provider } = make();
     const dead = `http://127.0.0.1:${await closedPort()}`;
+    const { provider } = make({ baseUrl: dead });
     const error = await failure(refresh(provider, cred({ tokenEndpoint: `${dead}/token`, resource: `${dead}/api` })));
     expect(codeOf(error)).toBe('REFRESH_FAILED');
     expect(provider.refresh.isDeadGrant(error)).toBe(false);

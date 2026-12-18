@@ -31,6 +31,10 @@ export interface OAuth2ProviderOptions {
   readonly refreshMarginMs?: number;
   /** HTTP statuses that mean the grant is gone. Default 400 and 401. */
   readonly deadGrantStatuses?: readonly number[];
+  /** On a dead grant, delete the stored credential (default) or keep it. */
+  readonly onDeadGrant?: 'remove' | 'keep';
+  /** Passed to `freshCredential` as the refresh timeout. */
+  readonly refreshTimeoutMs?: number;
   readonly translator?: Translator;
   readonly now?: () => number;
 }
@@ -87,7 +91,14 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
   const now = options.now ?? Date.now;
   const marginMs = options.refreshMarginMs ?? 60_000;
   const deadStatuses = options.deadGrantStatuses ?? [400, 401];
-  const origin = new URL(options.baseUrl).origin;
+  /** Empty when the base URL does not parse; every request checks it first and fails then. */
+  const origin = ((): string => {
+    try {
+      return new URL(options.baseUrl).origin;
+    } catch {
+      return '';
+    }
+  })();
 
   let forceNew = options.forceNewClient === true;
   let prepared: Prepared | undefined;
@@ -129,7 +140,7 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
         details: { keys: [key], url: value },
       });
     }
-    if (!isSecure(url))
+    if (!isSecure(url) || url.username !== '' || url.password !== '')
       throw new CliError('OAUTH_INSECURE_ENDPOINT', t.t('oauth.insecureEndpoint', { url: value }), {
         details: { url: value },
       });
@@ -285,6 +296,8 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
     needsRefresh: (credential, nowMs) => credential.expiresAt - nowMs <= marginMs,
     sameGrant: (a, b) => a.refreshToken === b.refreshToken && a.accessToken === b.accessToken,
     endpointOf: (credential) => credential.tokenEndpoint,
+    ...(options.onDeadGrant === undefined ? {} : { onDeadGrant: options.onDeadGrant }),
+    ...(options.refreshTimeoutMs === undefined ? {} : { timeoutMs: options.refreshTimeoutMs }),
     isDeadGrant: (error) => isCliError(error) && error.code === 'REFRESH_FAILED' && error.details['deadGrant'] === true,
     refresh: async (credential, signal) => {
       // The stored endpoint receives the refresh token: it must still be ours.
@@ -297,14 +310,12 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
           return undefined;
         }
       })();
-      if (target.origin !== resourceOrigin) {
-        throw new CliError(
-          'OAUTH_FOREIGN_ENDPOINT',
-          t.t('oauth.foreignEndpoint', { origin: resourceOrigin ?? credential.resource, keys: 'token_endpoint' }),
-          {
-            details: { keys: ['token_endpoint'], url: endpoint },
-          },
-        );
+      // Both come from the credentials file; the base URL is the one the user trusts now.
+      assertSecure(options.baseUrl);
+      if (target.origin !== origin || resourceOrigin !== origin) {
+        throw new CliError('OAUTH_FOREIGN_ENDPOINT', t.t('oauth.foreignEndpoint', { origin, keys: 'token_endpoint' }), {
+          details: { keys: ['token_endpoint'], url: endpoint },
+        });
       }
       let response: Response;
       try {
