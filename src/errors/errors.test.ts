@@ -150,3 +150,20 @@ describe('redaction: round-4 cases', () => {
     expect(redact({ 'https://u:p@host': 'failed' })).toEqual({ 'https://[redacted]@host': 'failed' });
   });
 });
+
+describe('redaction: quoted and wrapped secrets', () => {
+  it.each([
+    ["Bearer 'secret'", 'Bearer [redacted]'],
+    [
+      'body="refresh_token=rt_123&grant_type=refresh_token"',
+      'body="refresh_token=[redacted]&grant_type=refresh_token"',
+    ],
+    ['(client_secret=cs_123)', '(client_secret=[redacted]'],
+    ['a=1;session_token=st_123', 'a=1;session_token=[redacted]'],
+    ['password="hunter2" next', 'password=[redacted] next'],
+    ["api_key='sk-123'", 'api_key=[redacted]'],
+    ['new_password=p1 passwd=p2', 'new_password=[redacted] passwd=[redacted]'],
+  ])('masks %s', (input, expected) => {
+    expect(redactText(input)).toBe(expected);
+  });
+});
