@@ -60,6 +60,11 @@ export interface LoopbackLoginOptions<C> {
 const REQUEST_TIMEOUT_MS = 30_000;
 const BROWSER_TIMEOUT_MS = 5_000;
 
+const positiveMs = (value: number | undefined, name: string): void => {
+  if (value !== undefined && !(Number.isFinite(value) && value > 0))
+    throw new RangeError(`${name} must be a positive finite number`);
+};
+
 const requestSignal = (ms: number | undefined): AbortSignal => AbortSignal.timeout(ms ?? REQUEST_TIMEOUT_MS);
 
 /** A browser that does not answer in time counts as not opened. */
@@ -69,7 +74,12 @@ const openWithin = async (open: (url: string) => Promise<boolean>, url: string):
     timer = setTimeout(() => resolve(false), BROWSER_TIMEOUT_MS);
   });
   try {
-    return await Promise.race([open(url).catch(() => false), timeout]);
+    return await Promise.race([
+      Promise.resolve()
+        .then(() => open(url))
+        .catch(() => false),
+      timeout,
+    ]);
   } finally {
     clearTimeout(timer);
   }
@@ -80,7 +90,7 @@ const staleReason = (error: unknown): string => {
     const oauthError = error.details['oauthError'];
     if (typeof oauthError === 'string') return oauthError;
   }
-  return error instanceof Error ? error.message : String(error);
+  return error instanceof Error ? error.message : 'unknown error';
 };
 
 /** One authorization round trip: the credential straight from the exchange. */
@@ -125,6 +135,8 @@ const authorizeOnce = async <C>(options: LoopbackLoginOptions<C>): Promise<C> =>
  */
 export const runLoopbackLogin = async <C>(options: LoopbackLoginOptions<C>): Promise<C> => {
   const { provider, store, profile, messages: t } = options;
+  positiveMs(options.timeoutMs, 'timeoutMs');
+  positiveMs(options.requestTimeoutMs, 'requestTimeoutMs');
   // An authorization code can be redeemed once: refuse a damaged file before spending it.
   await store.assertReadable();
 
@@ -153,6 +165,10 @@ export const runLoopbackLogin = async <C>(options: LoopbackLoginOptions<C>): Pro
     tx.save(profile, credential);
     return old;
   });
+  // The login succeeded: keep a newly registered client before anything slow.
+  await Promise.resolve()
+    .then(() => provider.commit?.())
+    .catch(() => undefined);
   // Outside the lock: the network is never awaited while holding it.
   if (
     options.revokePrevious === true &&
@@ -164,9 +180,6 @@ export const runLoopbackLogin = async <C>(options: LoopbackLoginOptions<C>): Pro
       .then(() => provider.revoke?.(previous, requestSignal(options.requestTimeoutMs)))
       .catch(() => undefined);
   }
-  await Promise.resolve()
-    .then(() => provider.commit?.())
-    .catch(() => undefined);
   return credential;
 };
 

@@ -83,6 +83,10 @@ const shutdown = (server: Server): void => {
  */
 export const listenLoopback = async (options: LoopbackOptions): Promise<LoopbackListener> => {
   if (options.state === '') throw new RangeError('state must not be empty');
+  if (options.timeoutMs !== undefined && !(Number.isFinite(options.timeoutMs) && options.timeoutMs > 0))
+    throw new RangeError('timeoutMs must be a positive finite number');
+  if (options.callbackPath !== undefined && !options.callbackPath.startsWith('/'))
+    throw new RangeError('callbackPath must start with /');
   const t = options.messages;
   const callbackPath = options.callbackPath ?? '/callback';
   const timeoutMs = options.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS;

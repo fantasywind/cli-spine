@@ -413,6 +413,12 @@ describe('discovery, registration and exchange', () => {
   });
 });
 
+describe('option checks', () => {
+  it('refuses a refresh margin that is not a finite number', () => {
+    expect(() => make({ refreshMarginMs: Number.NaN })).toThrow(RangeError);
+  });
+});
+
 describe('refresh', () => {
   const refresh = (
     provider: ReturnType<typeof oauth2Provider>,

@@ -60,7 +60,7 @@ const redirectUriFor = (port: number): string => `http://127.0.0.1:${port}/callb
 const reasonOf = (error: unknown): string => {
   const cause = (error as { cause?: unknown } | null)?.cause;
   if (cause instanceof Error && cause.message !== '') return cause.message;
-  return error instanceof Error ? error.message : String(error);
+  return error instanceof Error ? error.message : 'unknown error';
 };
 const stripSlash = (value: string): string => value.replace(/\/+$/, '');
 
@@ -90,6 +90,8 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
   const doFetch = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
   const marginMs = options.refreshMarginMs ?? 60_000;
+  if (!(Number.isFinite(marginMs) && marginMs >= 0))
+    throw new RangeError('refreshMarginMs must be a finite number, zero or more');
   const deadStatuses = options.deadGrantStatuses ?? [400, 401];
   /** Empty when the base URL does not parse; every request checks it first and fails then. */
   const origin = ((): string => {
@@ -399,7 +401,8 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
         code_challenge_method: pkce.method,
         state,
       });
-      url.search = `${url.search === '' ? '' : `${url.search.slice(1)}&`}${params.toString()}`;
+      // Ours replace any parameter of the same name the endpoint URL already carries.
+      params.forEach((value, key) => url.searchParams.set(key, value));
       return url.toString();
     },
     exchange: async ({ code, verifier, redirectUri }, signal) => {

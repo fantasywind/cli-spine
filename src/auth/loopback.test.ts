@@ -212,3 +212,12 @@ describe('listenLoopback state', () => {
     ).rejects.toThrow(RangeError);
   });
 });
+
+describe('listenLoopback options', () => {
+  const messages = createTranslator('x', createMessages('en'));
+  it.each([{ timeoutMs: Number.NaN }, { timeoutMs: 0 }, { callbackPath: 'callback' }])('refuses %j', async (extra) => {
+    await expect(listenLoopback({ ports: [0], state: 'state-1', messages, clientName: 'x', ...extra })).rejects.toThrow(
+      RangeError,
+    );
+  });
+});
