@@ -1,6 +1,6 @@
 import { CliError } from '../errors/index.js';
 import { createMessages, createTranslator, type Translator } from '../i18n/index.js';
-import { isLockStillOwned, resolveLockOptions, withDirLock, type LockOptions } from '../lock/index.js';
+import { holdsLock, isLockStillOwned, resolveLockOptions, withDirLock, type LockOptions } from '../lock/index.js';
 import type { StorageBackend } from '../storage/index.js';
 
 /**
@@ -170,6 +170,13 @@ export class CredentialStore<C> {
   async transact<T>(work: (tx: CredentialTx<C>) => Promise<T>): Promise<T> {
     const lock = this.storage.lock(this.key);
     const lockDir = lock.dir;
+    // An inner transaction would read the file before the outer one writes it
+    // back, and the outer write would then undo the inner one.
+    if (holdsLock(lockDir)) {
+      throw new CliError('LOCK_NESTED', this.translator.t('lock.nested', { location: lockDir, held: lockDir }), {
+        details: { location: lockDir, held: lockDir },
+      });
+    }
     return withDirLock(
       lock,
       async () => {
@@ -182,6 +189,7 @@ export class CredentialStore<C> {
             Object.prototype.hasOwnProperty.call(entries, profile) ? (entries[profile] ?? null) : null,
           readAll: () => entries,
           save: (profile, credential) => {
+            removed.delete(profile);
             entries = { ...entries, [profile]: credential };
             dirty = true;
           },
@@ -228,7 +236,7 @@ export interface RefreshSpec<C> {
   isDeadGrant(error: unknown): boolean;
   /** Delete the stored credential on a dead grant (default) or keep it. */
   readonly onDeadGrant?: 'remove' | 'keep';
-  /** Default 30 s; must stay below the lock's `staleMs - 5 s`. */
+  /** Default 30 s; must stay below the lock's `staleMs - lockMarginOf(staleMs)`. */
   readonly timeoutMs?: number;
   /** Where the refresh goes, for messages. */
   endpointOf?(credential: C): string;
@@ -274,7 +282,7 @@ const settleWithin = <T>(promise: Promise<T>, ms: number, unref = false): Promis
  *   refreshed, and then its result is used.
  * - The refresh is bounded by `timeoutMs`. On timeout the caller gets
  *   `REFRESH_FAILED` at once, but the lock stays held in the background until
- *   the request settles (at most `staleMs - 5 s`), so no other process sends
+ *   the request settles (at most `staleMs` minus a margin), so no other process sends
  *   the same refresh token meanwhile; a late success is still saved, since
  *   the server has rotated the token by then.
  * - A dead grant removes the credential (or keeps it, per `onDeadGrant`) and
@@ -305,14 +313,13 @@ export const freshCredential = async <C>(
   if (known === null) throw notLoggedIn('auth.notLoggedIn');
   if (options.rejected === undefined && !spec.needsRefresh(known, now())) return known;
 
+  type Outcome =
+    | { readonly kind: 'value'; readonly value: C }
+    | { readonly kind: 'error'; readonly error: unknown }
+    | { readonly kind: 'answered' };
+
   return new Promise<C>((resolve, reject) => {
     let settled = false;
-    const succeed = (value: C): void => {
-      if (!settled) {
-        settled = true;
-        resolve(value);
-      }
-    };
     const fail = (error: unknown): void => {
       if (!settled) {
         settled = true;
@@ -323,39 +330,49 @@ export const freshCredential = async <C>(
       if ((spec.onDeadGrant ?? 'remove') === 'remove') tx.remove(profile);
     };
     store
-      .transact(async (tx) => {
+      .transact(async (tx): Promise<Outcome> => {
         const current = tx.read(profile);
-        if (current === null) return fail(notLoggedIn('auth.signedOutMeanwhile'));
+        if (current === null) return { kind: 'error', error: notLoggedIn('auth.signedOutMeanwhile') };
         const alreadyDone =
           !spec.needsRefresh(current, now()) &&
           (options.rejected === undefined || !spec.sameGrant(current, options.rejected));
-        if (alreadyDone) return succeed(current);
+        if (alreadyDone) return { kind: 'value', value: current };
         const controller = new AbortController();
         const request = Promise.resolve().then(() => spec.refresh(current, controller.signal));
+        const holdDeadline = Date.now() + holdLimitMs;
         const first = await settleWithin(request, timeoutMs);
         if ('timedOut' in first) {
           controller.abort();
           const endpoint = spec.endpointOf?.(current) ?? 'token endpoint';
+          // The caller gets the timeout now; the lock stays held until the
+          // request settles, so the same refresh token is never in flight twice.
           fail(new CliError('REFRESH_FAILED', t.t('refresh.timeout', { endpoint }), { details: { endpoint } }));
-          // Keep the lock until the request settles, so the same refresh
-          // token is never in flight twice.
-          const late = await settleWithin(request, holdLimitMs - timeoutMs, true);
-          if ('timedOut' in late) return;
+          const late = await settleWithin(request, holdDeadline - Date.now(), true);
+          if ('timedOut' in late) return { kind: 'answered' };
           if (late.ok) tx.save(profile, late.value);
           else if (spec.isDeadGrant(late.error)) handleDead(tx);
-          return;
+          return { kind: 'answered' };
         }
         if (first.ok) {
           tx.save(profile, first.value);
-          return succeed(first.value);
+          return { kind: 'value', value: first.value };
         }
         if (spec.isDeadGrant(first.error)) {
           handleDead(tx);
-          return fail(notLoggedIn('auth.expired', first.error));
+          return { kind: 'error', error: notLoggedIn('auth.expired', first.error) };
         }
-        return fail(first.error);
+        return { kind: 'error', error: first.error };
       })
-      // A loss reported after the caller has its answer is not theirs to see.
+      // Answer only once the write and the release are done, so a failed
+      // write or a lost lock reaches the caller instead of a token that was
+      // never saved.
+      .then((outcome) => {
+        if (outcome.kind === 'value' && !settled) {
+          settled = true;
+          resolve(outcome.value);
+        } else if (outcome.kind === 'error') fail(outcome.error);
+      })
+      // After a timeout the caller already has its answer; a later loss is not theirs to see.
       .catch(fail);
   });
 };

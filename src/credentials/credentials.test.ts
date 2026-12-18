@@ -264,6 +264,29 @@ describe('freshCredential', () => {
     expect(readFileSync(file(), 'utf8')).toBe(before);
   });
 
+  it('answers only after the refreshed credential is on disk', async () => {
+    await flatStore().save('p', cred('p', 0));
+    const fresh = await freshCredential(flatStore(), 'p', fakeSpec());
+    expect(JSON.parse(readFileSync(file(), 'utf8'))['p']).toEqual(fresh);
+  });
+
+  it('reports a failed write instead of returning a token that was never saved', async () => {
+    await flatStore().save('p', cred('p', 0));
+    const base = createFileStorage(dir);
+    const broken = new CredentialStore<Cred>({
+      storage: { ...base, write: async () => Promise.reject(new Error('disk full')) },
+      codec: flatCodec(isCred),
+      lock: { staleMs: 60_000 },
+    });
+    await expect(freshCredential(broken, 'p', fakeSpec())).rejects.toThrow('disk full');
+  });
+
+  it('refuses a nested transaction on the same store', async () => {
+    const store = flatStore();
+    await expect(store.transact(async () => store.save('p', cred('p')))).rejects.toMatchObject({ code: 'LOCK_NESTED' });
+    expect(await store.read('p')).toBeNull();
+  });
+
   it('refuses a refresh timeout that could outlast the lock', async () => {
     await flatStore().save('p', cred('p', 1_000));
     await expect(freshCredential(flatStore(10_000), 'p', fakeSpec({ timeoutMs: 8_000 }))).rejects.toThrow(RangeError);
