@@ -580,3 +580,64 @@ describe('runCli: flags before the command path', () => {
     expect(viaFlag.out + viaFlag.err).toContain('Import from stdin');
   });
 });
+
+describe('runCli: round-3 edge cases', () => {
+  const custom = defineCommand<Ctx>({
+    path: ['convert'],
+    summary: 'Convert',
+    args: fromJsonSchema({ type: 'object', properties: { format: { type: 'string' }, profile: { type: 'string' } } }),
+    parseInput: async (tokens) => ({ tokens: [...tokens] }),
+    shadowGlobals: ['profile'],
+    mcp: false,
+    execute: async (input) => ({ data: input }),
+  });
+  const query = defineCommand<Ctx>({
+    path: ['find'],
+    summary: 'Find',
+    args: fromJsonSchema({ type: 'object', properties: { query: { type: 'string' } } }),
+    mcp: false,
+    execute: async (input) => ({ data: input }),
+  });
+  const sources = [localSource<Ctx>([...commands(), custom, query])];
+
+  it('a custom parser gets its own --format', async () => {
+    const result = await run(['convert', '--format', 'pdf'], { sourceList: sources });
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.out)).toEqual({ tokens: ['--format', 'pdf'] });
+  });
+
+  it('a shadowed tool flag does not reach the context as a global', async () => {
+    const seen: Readonly<Record<string, unknown>>[] = [];
+    await run(['convert', '--profile', 'mine'], {
+      sourceList: sources,
+      globalFlags: [{ name: 'profile', type: 'string', description: 'p' }],
+      createContext: (globals) => (seen.push(globals), { calls: [] }),
+    });
+    expect(seen[0]?.['profile']).toBeUndefined();
+  });
+
+  it.each([[['--output', 'xml']], [['--version', '--bogus']], [['doc', '--bogus']], [['stray-word', '--version']]])(
+    '%j is a usage error',
+    async (argv) => {
+      expect((await run(argv)).code).toBe(2);
+    },
+  );
+
+  it('reads -h as the value of a string flag, and --version needs no parsing', async () => {
+    expect(JSON.parse((await run(['find', '--query', '-h'], { sourceList: sources })).out)).toEqual({ query: '-h' });
+    const version = await run(['doc', 'import', '--version']);
+    expect([version.code, version.out]).toEqual([0, 'acme 1.2.3\n']);
+  });
+
+  it('asks the fallback only once', async () => {
+    let calls = 0;
+    await run(['legacy'], {
+      reservedWords: ['legacy'],
+      fallback: async () => {
+        calls += 1;
+        return null;
+      },
+    });
+    expect(calls).toBe(1);
+  });
+});

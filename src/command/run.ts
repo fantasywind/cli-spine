@@ -4,7 +4,7 @@ import { createOutput, type Output, type OutputFormat, type OutputSpec } from '.
 import { CommandDefinitionError } from './errors.js';
 import { envGlobals, resolveGlobals, type GlobalFlag } from './globals.js';
 import { renderCommandHelp, renderGroupHelp, renderRootHelp, type HelpEnv } from './help.js';
-import { allGlobalSlots, parseArgs, parseTokens, scanSlots, type RestToken } from './parse.js';
+import { allGlobalSlots, commandSlots, parseArgs, parseTokens, scanSlots, type RestToken } from './parse.js';
 import { invokeCommand } from './pipeline.js';
 import { createRegistry, type RegistryEntry } from './registry.js';
 import type { CommandInput, CommandSource, LoadContext, RunCliOptions } from './types.js';
@@ -72,8 +72,31 @@ export const runCli = async <Ctx, Env = undefined>(
     const { words, stray } = leadingWords(scan.rest);
     const first = words[0]?.token;
 
-    const tryFallback = async (): Promise<number | null> =>
-      options.fallback === undefined ? null : options.fallback(argv);
+    let fallbackTried = false;
+    const tryFallback = async (): Promise<number | null> => {
+      if (options.fallback === undefined || fallbackTried) return null;
+      fallbackTried = true;
+      return options.fallback(argv);
+    };
+    const printVersion = (): number => {
+      io.stdout.write(
+        `${options.versionOutput === 'json' ? JSON.stringify({ name: namespace.name, version: options.version }) : `${namespace.name} ${options.version}`}\n`,
+      );
+      return 0;
+    };
+    /**
+     * Where no command runs (version, root or group help), every other token
+     * must still be a known global flag with a valid value; an explicit
+     * `--help` forgives the rest.
+     */
+    const rejectLeftovers = (pathIndexes: ReadonlySet<number>, forgiving: boolean): void => {
+      if (forgiving) return;
+      const leftover = parseTokens(
+        argv.filter((_, index) => !pathIndexes.has(index)),
+        { slots: allGlobalSlots(globals), mode: 'strict', command: '', translator: t },
+      ).positionals;
+      if (leftover.length > 0) throw usageError(t.t('usage.extraArguments', { args: leftover.join(' ') }));
+    };
 
     if (first !== undefined && (options.reservedWords ?? []).includes(first)) {
       const code = await tryFallback();
@@ -86,10 +109,8 @@ export const runCli = async <Ctx, Env = undefined>(
     const defaultFormat = (): OutputFormat => format ?? specFor(toolGlobals).defaultFormat;
 
     if (words.length === 0 && lenient.builtin.version) {
-      io.stdout.write(
-        `${options.versionOutput === 'json' ? JSON.stringify({ name: namespace.name, version: options.version }) : `${namespace.name} ${options.version}`}\n`,
-      );
-      return 0;
+      rejectLeftovers(new Set(), lenient.builtin.help);
+      return printVersion();
     }
 
     const asksHelp = lenient.builtin.help || words.length === 0 || first === 'help';
@@ -126,15 +147,18 @@ export const runCli = async <Ctx, Env = undefined>(
       if (code !== null) return code;
       const out = outputFor(toolGlobals, defaultFormat());
       const names = target.map((word) => word.token);
+      const pathIndexes = new Set(words.map((word) => word.index));
       if (names.length === 0) {
         if (stray !== undefined && !lenient.builtin.help) {
           throw usageError(t.t('usage.extraArguments', { args: stray }));
         }
+        rejectLeftovers(pathIndexes, lenient.builtin.help);
         out.help(renderRootHelp(helpEnv, visible));
         return 0;
       }
       const children = registry.children(names);
       if (children.length > 0) {
+        rejectLeftovers(pathIndexes, lenient.builtin.help || helpWord);
         out.help(renderGroupHelp(helpEnv, names, children));
         return 0;
       }
@@ -147,43 +171,43 @@ export const runCli = async <Ctx, Env = undefined>(
       throw new CliError('UNKNOWN_COMMAND', message, { details: { command: names.join(' '), didYouMean } });
     }
 
-    // Help needs no parsing, so a command's own parser (stdin, required input) never stands in its way.
-    const shadowsHelp = (match.command.shadowGlobals ?? []).includes('help');
-    if (helpWord || (lenient.builtin.help && !shadowsHelp)) {
+    const used = new Set(target.slice(0, match.length).map((word) => word.index));
+    const tokens = argv.filter((_, index) => !used.has(index));
+    // Help and version need no parsing, so a command's own parser (stdin,
+    // required input) never stands in their way. Scanned with the command's
+    // fields, so `--query -h` reads -h as the value of --query.
+    const early = parseTokens(tokens, {
+      slots: commandSlots(match.command, globals, true),
+      mode: 'scan',
+      command: match.command.path.join(' '),
+      translator: t,
+    });
+    if (helpWord || early.builtin.help) {
       outputFor(toolGlobals, defaultFormat()).help(renderCommandHelp(helpEnv, match.command));
       return 0;
     }
+    if (early.builtin.version) return printVersion();
 
-    const used = new Set(target.slice(0, match.length).map((word) => word.index));
-    const parsed = await parseArgs(
-      match.command,
-      argv.filter((_, index) => !used.has(index)),
-      {
-        globals,
-        translator: t,
-        io: {
-          processEnv,
-          readStdin:
-            io.readStdin ??
-            (async (): Promise<string> => {
-              throw usageError('stdin is not available');
-            }),
-        },
+    const parsed = await parseArgs(match.command, tokens, {
+      globals,
+      translator: t,
+      io: {
+        processEnv,
+        readStdin:
+          io.readStdin ??
+          (async (): Promise<string> => {
+            throw usageError('stdin is not available');
+          }),
       },
-    );
-    const allGlobals = { ...toolGlobals, ...parsed.globals };
+    });
+    // Not the first pass's values: a flag the command shadows belongs to the command.
+    const allGlobals = { ...envGlobals(globals, processEnv), ...parsed.globals };
     known = allGlobals;
     const parsedFormat = parsed.globals['output'];
     format = isFormat(parsedFormat) ? parsedFormat : specFor(allGlobals).defaultFormat;
     const out = outputFor(allGlobals, format);
     const command = match.command;
 
-    if (parsed.version) {
-      io.stdout.write(
-        `${options.versionOutput === 'json' ? JSON.stringify({ name: namespace.name, version: options.version }) : `${namespace.name} ${options.version}`}\n`,
-      );
-      return 0;
-    }
     if (parsed.help) {
       out.help(renderCommandHelp(helpEnv, command));
       return 0;

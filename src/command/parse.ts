@@ -56,7 +56,7 @@ const convert = (type: FieldType, raw: string, flag: string, t: Translator): unk
         return JSON.parse(raw) as unknown;
       } catch (error) {
         throw usageError(
-          t.t('usage.invalidJson', { flag, reason: error instanceof Error ? error.message : String(error) }),
+          t.t('usage.invalidJson', { flag, reason: error instanceof Error ? error.message : 'invalid JSON' }),
         );
       }
     default:
@@ -117,7 +117,9 @@ export const commandSlots = <Ctx>(
   const kept = globals.filter(
     (flag) => !shadowed.has(flag.name) && (flag.builtin !== 'yes' || command.confirm === 'destructive'),
   );
-  const fieldFlags = new Set(fields.map((slot) => slot.name));
+  // From the declared fields even when a custom parser reads them, so a field
+  // called `format` is never taken for the `--output` synonym.
+  const fieldFlags = new Set(command.args.fields.map((field) => fieldSlot(field).name));
   const synonym: readonly FlagSlot[] =
     shadowed.has(FORMAT_SYNONYM) || fieldFlags.has(FORMAT_SYNONYM)
       ? []
@@ -184,7 +186,7 @@ export const parseTokens = (tokens: readonly string[], options: ParseTokensOptio
     try {
       const next = tokens[index];
       const takesNext = slot.type !== 'boolean' && inline === undefined;
-      if (takesNext && (next === undefined || (next.startsWith('--') && next.length > 2)))
+      if (takesNext && (next === undefined || next.startsWith('--')))
         throw usageError(t.t('usage.missingValue', { flag: slot.name }));
       const raw = takesNext ? next : inline;
       if (takesNext) index += 1;

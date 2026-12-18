@@ -111,12 +111,14 @@ export const createRegistry = <Ctx>(
     const problem = problemWith(entry.command, options);
     if (problem !== null) return fail(problem);
     const mine = new Set(pathsOf(entry.command).map(keyOf));
-    const clash = kept.find((other) => pathsOf(other.command).some((path) => mine.has(keyOf(path))));
-    if (clash === undefined) return [...kept, entry];
-    const message = `Command "${keyOf(entry.command.path)}" has the same path as "${keyOf(clash.command.path)}".`;
-    if (entry.origin === 'local' && clash.origin === 'remote') {
+    const clashes = kept.filter((other) => pathsOf(other.command).some((path) => mine.has(keyOf(path))));
+    if (clashes.length === 0) return [...kept, entry];
+    const message = `Command "${keyOf(entry.command.path)}" has the same path as ${clashes
+      .map((other) => `"${keyOf(other.command.path)}"`)
+      .join(', ')}.`;
+    if (entry.origin === 'local' && clashes.every((other) => other.origin === 'remote')) {
       warn(`${message} The local command replaces the remote one.`);
-      return [...kept.filter((other) => other !== clash), entry];
+      return [...kept.filter((other) => !clashes.includes(other)), entry];
     }
     return fail(message);
   }, []);
