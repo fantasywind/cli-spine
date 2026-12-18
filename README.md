@@ -6,7 +6,7 @@ It is a library, not a framework. Each part can be used alone. The [guide](docs/
 
 - **Files**: atomic writes with private modes (`0600` files, `0700` folders); a corrupt file is reported, never overwritten.
 - **Lock**: a directory lock that works across processes, survives crashes (dead-owner and age takeover), keeps a heartbeat, and is reentrant within one async flow.
-- **Credentials**: a store with a pluggable on-disk layout, and `freshCredential`, which refreshes a token once even when many processes ask at the same time, and never sends a rotated refresh token twice.
+- **Credentials**: a store with a pluggable on-disk layout, and `freshCredential`, which refreshes a token once even when many processes ask at the same time, and never sends the same refresh token from two processes at once.
 - **Errors**: `CliError` with an error-code → exit-code map you can override, and redaction of secrets in messages and details.
 - **Output**: JSON or aligned tables (CJK and emoji widths), one JSON error envelope.
 - **Commands**: define a command once; run it from argv with `--help`, or expose it as an MCP tool over stdio. Commands come from local definitions or a cached remote catalogue.
@@ -83,7 +83,7 @@ const credentials = new CredentialStore<Token>({ storage, codec: flatCodec(isTok
 
 const token = await freshCredential(credentials, 'default', {
   needsRefresh: (t, now) => t.expiresAt - now < 60_000,
-  sameGrant: (a, b) => a.refreshToken === b.refreshToken,
+  sameGrant: (a, b) => a.refreshToken === b.refreshToken && a.accessToken === b.accessToken,
   refresh: (t, signal) => exchangeRefreshToken(t, signal),
   isDeadGrant: (error) => isInvalidGrant(error),
 });
@@ -135,7 +135,7 @@ createErrorMap('standard', { CONFIRMATION_REQUIRED: { exitCode: 3 } }); // a cod
 createErrorMap('standard', { AUTH_DENIED: { exitCode: 4, publicCode: 'LOGIN_REFUSED' } });
 ```
 
-Messages and details in an error are redacted before they are printed. An error is printed as `Error [CODE] message` on stderr, or as one JSON line `{"error":{"code","message","exitCode","details"}}` when the output format is JSON.
+Messages and details in an error are redacted before they are printed. An error is printed as `Error [CODE] message` on stderr, or as one JSON line `{"error":{"code","message","exitCode","details"?}}` when the output format is JSON (`details` is left out when empty).
 
 ## Design
 

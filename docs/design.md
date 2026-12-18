@@ -593,7 +593,7 @@ core 內部不使用 `withRetry`：refresh、exchange、register 非冪等，一
 ```ts
 interface RefreshSpec<C> {
   needsRefresh(credential: C, nowMs: number): boolean;
-  sameGrant(a: C, b: C): boolean;                     // 檔案裡的是否仍是呼叫者手上那組（通常比 refreshToken）
+  sameGrant(a: C, b: C): boolean;                     // 檔案裡的是否仍是呼叫者手上那組（比對 access 與 refresh token，伺服器不輪替 refresh token 時才分得出新舊）
   refresh(credential: C, signal: AbortSignal): Promise<C>;
   isDeadGrant(error: unknown): boolean;
   readonly onDeadGrant?: 'remove' | 'keep';           // 預設 'remove'
@@ -665,7 +665,7 @@ lockMarginOf(staleMs: number): number                  // min(5_000, floor(stale
 
 - `instanceof CliError` 全部改為 `isCliError`：ESM 與 CJS 兩份並存時，`instanceof` 會失效。
 - 同步的 store 改成非同步會連鎖影響呼叫端，所有讀寫憑證與設定的路徑都要改為 `await`。
-- 共用同一把鎖的所有程序必須用同一種鎖模式。部分既有工具以 `mkdir` ＋ `pid` 檔上鎖，導入時用 `lockMode: 'mkdir'` 與之互斥；該模式的 `staleMs` 要與舊實作的殘留時限一致，並避免舊版長駐程序與新版混跑時彼此判殘留。
+- 共用同一把鎖的所有程序必須用同一種鎖模式與相同的 `staleMs`：等待方以自己的 `staleMs` 判年齡，持有方以自己的 `heartbeatMs` 刷新，等待方的 `staleMs` 短於持有方的心跳間隔就會接管活著的鎖。部分既有工具以 `mkdir` ＋ `pid` 檔上鎖，導入時用 `lockMode: 'mkdir'` 與之互斥；該模式的 `staleMs` 要與舊實作的殘留時限一致，並避免舊版長駐程序與新版混跑時彼此判殘留。
 - 從 `mkdir` 模式改成 `staged` 模式時，要同時換鎖目錄名稱（例如 `credentials.v2.lock`）：兩種模式不能共用同一路徑，屬一次性切換（flag day）。
 - `exactOptionalPropertyTypes` 下，公開介面的選用屬性不接受明確的 `undefined`，沒有值就省略該鍵；刻意讓「未給」與「給了 `undefined`」不出現兩種語意。可用條件展開：`...(x === undefined ? {} : { x })`。
 - Node 22 以上。

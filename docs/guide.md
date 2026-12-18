@@ -1,6 +1,6 @@
 # cli-spine guide
 
-How to use each entry point of `cli-spine`. The [README](../README.md) has the overview, the install steps and the full error-code table. Every long example here is a real file in [`examples/`](../examples), compiled with the library's own type check; a block that starts with `// examples/<file>` is copied from that file.
+How to use each entry point of `cli-spine`. The [README](../README.md) has the overview, the install steps and the full error-code table. Most long examples are real files in [`examples/`](../examples), compiled with the library's own type check; a block that starts with `// examples/<file>` is copied from that file. Blocks marked `sketch` show signatures and are not compiled.
 
 - [Conventions](#conventions)
 - [`cli-spine`](#cli-spine) · [`cli-spine/lock`](#cli-spinelock) · [`cli-spine/storage`](#cli-spinestorage) · [`cli-spine/credentials`](#cli-spinecredentials) · [`cli-spine/config`](#cli-spineconfig)
@@ -16,7 +16,7 @@ How to use each entry point of `cli-spine`. The [README](../README.md) has the o
 
 **Use `isCliError`, not `instanceof`.** The package ships as ESM and as CommonJS. If both copies end up in one process (a CommonJS plugin loaded by an ESM program, say), each has its own `CliError` class, and `error instanceof CliError` is false for errors from the other copy. `isCliError(error)` checks a brand shared through `Symbol.for`, so it works across copies. The lock's per-process state is shared the same way, so a lock taken through one copy is seen by the other.
 
-**Optional options never take an explicit `undefined`.** An optional property is typed without `| undefined`. Under `exactOptionalPropertyTypes` (which this library is built with) `{ timeoutMs: undefined }` does not compile. Leave the key out. To pass a value that may be missing, spread it:
+**Optional options never take an explicit `undefined`.** An optional property is typed without `| undefined`, so if your project enables `exactOptionalPropertyTypes`, `{ timeoutMs: undefined }` does not compile. At run time an `undefined` value counts as not given. Leave the key out. To pass a value that may be missing, spread it:
 
 ```ts
 const timeoutMs: number | undefined = Number(process.env['TIMEOUT_MS']) || undefined;
@@ -58,7 +58,7 @@ new CliError(code: string, message: string, options?: { details?; cause?; exitCo
 
 ### Messages
 
-Every user-facing string comes from a table. `createMessages('en' | 'zh-TW', overrides?)` returns it; `overrides` is a partial table and an entry that is `undefined` keeps the built-in text. `createTranslator(cliName, messages)` binds the table to your command name, so `{cli}` in a template is always filled. Components that show text take a `translator` option and default to English with the name `cli`.
+Every user-facing string comes from a table. `createMessages('en' | 'zh-TW', overrides?)` returns it; `overrides` is a partial table; an entry left `undefined` (possible without `exactOptionalPropertyTypes`) keeps the built-in text. `createTranslator(cliName, messages)` binds the table to your command name, so `{cli}` in a template is always filled. Components that show text take a `translator` option and default to English with the name `cli`.
 
 ### Namespace
 
@@ -91,7 +91,7 @@ A blank variable counts as unset. `namespace.env('DEBUG', processEnv)` reads `<P
 
 ### Retry
 
-`withRetry(fn, policy, { signal?, sleep?, random? })` runs `fn(attempt, signal)` again after a failure, with exponential backoff. A `RetryPolicy` is `{ attempts, baseMs, maxMs, jitter: 'full' | 'none', retryOn }`. `DEFAULT_RETRY_POLICY` is `attempts: 1` (no retry), `baseMs: 200`, `maxMs: 5000`, `jitter: 'full'`, `retryOn: defaultRetryOn`. `defaultRetryOn` retries connection failures (it looks through `cause` and `AggregateError`) and HTTP 408, 429, 502, 503 and 504, honouring `Retry-After`; report an HTTP status by throwing an object with `status` (and `retryAfter`). Invalid `attempts`, `baseMs` or `maxMs` throw `RangeError`.
+`withRetry(fn, policy, { signal?, sleep?, random? })` runs `fn(attempt, signal)` again after a failure, with exponential backoff. A `RetryPolicy` is `{ attempts, baseMs, maxMs, jitter: 'full' | 'none', retryOn }`. `DEFAULT_RETRY_POLICY` is `attempts: 1` (no retry), `baseMs: 200`, `maxMs: 5000`, `jitter: 'full'`, `retryOn: defaultRetryOn`. `defaultRetryOn` retries connection failures (it looks through `cause` and `AggregateError`) and HTTP 408, 429, 502, 503 and 504, honouring `Retry-After` (capped at `maxMs`); report an HTTP status by throwing an object with `status` (and `retryAfter`). Invalid `attempts`, `baseMs` or `maxMs` throw `RangeError`.
 
 Use it for idempotent requests of your own. cli-spine never retries token, code or registration requests.
 
@@ -149,7 +149,7 @@ export const exitCodeOf = (error: unknown): number => {
 export const outOfStock = (): CliError => new CliError('OUT_OF_STOCK', 'No stock left', { details: { sku: 'a1' } });
 ```
 
-**Errors raised:** `TypeError` from `defineNamespace`; `RangeError` from `withRetry`; from `readJsonFile`, the code you gave it. Nothing else.
+**Errors raised:** `TypeError` from `defineNamespace`; `RangeError` from `withRetry`; from `readJsonFile`, the code you gave it. File-system errors from `writePrivateFile` and `readTextFile` (for example `EACCES`) are passed on as they are.
 
 **Notes**
 
@@ -228,6 +228,7 @@ export const incrementTwice = (): Promise<number> =>
 **Notes**
 
 - **Every process that uses one lock must use the same mode.** A `staged` rename can replace a `mkdir`-mode folder that was just created and is not yet filled in, so mixing modes breaks mutual exclusion. The mode travels in the `LockRef`, and `createFileStorage({ lockMode })` sets it for a storage. Use `'mkdir'` only to exclude older programs that lock the same path with a bare `mkdir` and a `pid` file. Switching an existing lock from one mode to the other needs a new lock folder name for everyone at once.
+- **Every process that uses one lock must use the same `staleMs`.** A waiter judges age by its own `staleMs`, while the holder refreshes the lock every `heartbeatMs` of its own. A waiter with a shorter `staleMs` than a holder's heartbeat interval takes over a lock that is still alive. Change `staleMs` in every program that shares the lock at the same time, like the mode.
 - The heartbeat is a timer. A `work` that blocks the thread (a long synchronous loop) stops it and can be judged stale after `staleMs`; keep `work` asynchronous.
 - A process that is paused longer than `staleMs` (suspended, laptop asleep) can be judged stale while alive. Its next write is guarded by `isLockStillOwned`, and `withDirLock` reports `LOCK_LOST` when it finishes.
 - **Known residual limit.** A directory rename cannot do an atomic "compare, then swap". A program that does not use the reclaim guard (an older program), or a reclaimer paused longer than the guard's timeout, can still move someone else's lock aside for the span of one system call. cli-spine marks a lock moved this way with a `disturbed` file and puts it back, and the holder then treats it as lost (`LOCK_LOST`, no more writes). Closing the window completely needs `flock` or `fcntl`, which means a native dependency; that is not used. See [`design.md` §6](design.md) (in Traditional Chinese).
@@ -303,7 +304,7 @@ Methods: `read(profile)` (the credential or `null`), `readAll()`, `save(profile,
 
 `transact(async (tx) => …)` reads the document once under the lock, lets `work` call `tx.read`, `tx.readAll`, `tx.save` and `tx.remove` (synchronous, in memory), and writes once at the end, only if something changed and `work` did not throw. Keep network calls out of `work`. `save` and `remove` are one-step transactions. `assertReadable()` throws `CREDENTIALS_CORRUPT` now, so you can check the file before spending something that can be used only once, such as an authorization code.
 
-**Layouts.** `flatCodec(isCredential)` stores `{ "<profile>": credential, … }`. `wrappedCodec(wrapperKey, isCredential)` stores `{ "<wrapperKey>": { "<profile>": credential }, …other fields }` and keeps the other top-level fields when it writes. A custom `CredentialCodec<C>` has `decode(raw)` (throw when the shape is wrong) and `encode(entries, previousRaw, removed?)`. An entry that does not pass `isCredential` (written by an older version with a field missing) reads as absent and is written back untouched, so one odd profile never locks the others out and is never dropped silently.
+**Layouts.** `flatCodec(isCredential)` stores `{ "<profile>": credential, … }`. `wrappedCodec(wrapperKey, isCredential)` stores `{ "<wrapperKey>": { "<profile>": credential }, …other fields }` and keeps the other top-level fields when it writes. A file that exists but has no `wrapperKey` is `CREDENTIALS_CORRUPT` (it may be another layout); write the key with an empty object when you create a shared file. A custom `CredentialCodec<C>` has `decode(raw)` (throw when the shape is wrong) and `encode(entries, previousRaw, removed?)`. An entry that does not pass `isCredential` (written by an older version with a field missing) reads as absent and is written back untouched, so one odd profile never locks the others out and is never dropped silently.
 
 ```ts
 import { CredentialStore, flatCodec } from 'cli-spine/credentials';
@@ -363,21 +364,36 @@ const credentials = new CredentialStore<Token>({ storage, codec: flatCodec(isTok
 const tokenFor = (profile: string): Promise<Token> =>
   freshCredential(credentials, profile, {
     needsRefresh: (token, now) => token.expiresAt - now < 60_000,
-    sameGrant: (a, b) => a.refreshToken === b.refreshToken,
+    // Both tokens: a server that does not rotate refresh tokens still issues a new access token.
+    sameGrant: (a, b) => a.refreshToken === b.refreshToken && a.accessToken === b.accessToken,
     refresh: async (token, signal) => {
       const response = await fetch('https://auth.example.com/token', {
         method: 'POST',
         body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: token.refreshToken }),
         signal,
       });
-      const body = (await response.json()) as { access_token: string; refresh_token?: string; expires_in: number };
+      const body = (await response.json().catch(() => ({}))) as {
+        access_token?: unknown;
+        refresh_token?: unknown;
+        expires_in?: unknown;
+        error?: unknown;
+      };
+      if (!response.ok) {
+        // The details let isDeadGrant tell a revoked grant from a passing failure.
+        throw new CliError('REFRESH_FAILED', `refresh failed: HTTP ${response.status}`, {
+          details: { status: response.status, oauthError: body.error },
+        });
+      }
+      if (typeof body.access_token !== 'string' || typeof body.expires_in !== 'number') {
+        throw new CliError('REFRESH_FAILED', 'refresh failed: unexpected response');
+      }
       return {
         accessToken: body.access_token,
-        refreshToken: body.refresh_token ?? token.refreshToken,
+        refreshToken: typeof body.refresh_token === 'string' ? body.refresh_token : token.refreshToken,
         expiresAt: Date.now() + body.expires_in * 1000,
       };
     },
-    isDeadGrant: (error) => error instanceof Error && error.message.includes('invalid_grant'),
+    isDeadGrant: (error) => isCliError(error) && error.details['oauthError'] === 'invalid_grant',
   });
 ```
 
@@ -395,8 +411,9 @@ const tokenFor = (profile: string): Promise<Token> =>
 
 - **Known limit of rotation.** After a timeout the server may still have processed the request and rotated the token. The next call then sends the old token, the server refuses it as a dead grant, and the person has to log in again. The same happens if the process is killed after the server answered and before the file was written. No client can prevent this.
 - Your `refresh` must finish inside the hold limit and should stop when `signal` aborts. A request that ignores the signal and runs past the limit is abandoned and its result is not saved.
-- `timeoutMs` is checked on every call, against the store's `lock.staleMs`. If you raise the timeout, raise `staleMs` with it.
+- `timeoutMs` is checked on every call, against the store's `lock.staleMs`. If you raise the timeout, raise `staleMs` with it, in every program that shares the file (see the lock notes).
 - `sameGrant` and `needsRefresh` are called with credentials from disk; keep them pure.
+- `DEFAULT_REFRESH_TIMEOUT_MS` (30 000) and `lockMarginOf(staleMs)` (`min(5000, staleMs / 4)`) are exported, to compute a valid `timeoutMs` for a custom `staleMs`.
 
 ## `cli-spine/config`
 
@@ -458,7 +475,7 @@ export const useDarkTheme = (): Promise<Settings> => settings.update((current) =
 **Notes**
 
 - Write `change` as a plain function of the current value: it runs while the lock is held.
-- `read()` returns the very `defaults` object when there is no file. Treat settings as immutable.
+- `read()` returns a copy of `defaults` when there is no file (`structuredClone`, so `defaults` must not hold functions).
 - `onCorrupt: 'empty'` also swallows an exception from your `validate`, and the next `update` overwrites the broken file with settings built from the defaults.
 - A file-system error other than "not found" (permissions, say) is not turned into `CONFIG_CORRUPT`; it propagates as it is.
 
@@ -524,7 +541,7 @@ A source supplies command definitions and must work offline: it never fetches.
 - `cachedListSource({ id, storage, cacheKey, decodeItem, decodeMeta, isValid, fallback, toCommands, now? })`: commands built from a list your own `sync` command saved earlier with `source.save(cacheKey, items, meta)`. A missing, unreadable, outdated or invalid cache is a cache miss and the built-in `fallback` list is used; it is never an error. The cache file format is outside the version promise.
 - `composeSources(sources, { onConflict: 'first-wins' | 'error' })`: several sources as one.
 
-When two commands share a path (or an alias path): among local commands it is a programming error and throws `CommandDefinitionError`; a remote (cached) command that clashes or breaks a rule is skipped with a warning (`onSourceWarning`); a local command replaces a remote one, with a warning.
+When two commands share a path (or an alias path): among local commands it is a programming error and throws `CommandDefinitionError`; a remote (cached) command that clashes or breaks a rule is skipped with a warning (`onSourceWarning`); a local command replaces a remote one, with a warning. `composeSources` counts as remote as soon as one of its sources is remote, so clashes inside it are then skipped with a warning rather than thrown.
 
 ```ts
 // examples/remote-commands.ts
@@ -572,7 +589,7 @@ Resolves to the exit code. It does not call `process.exit`.
 | `suggest`         | `true`              | Suggest close command names for an unknown one.                                                                                                                                                                                                                                  |
 | `onSourceWarning` | line on `io.stderr` | Told when a remote command is skipped or replaced.                                                                                                                                                                                                                               |
 
-**Flags.** Built in: `--output`/`-o <table|json>` (`--format` is always a synonym), `--help`/`-h`, `--version`/`-v`, and `--yes` (only for destructive commands). Your `globalFlags` may not reuse these names or each other. A command's own flag that clashes with an active global flag is a definition error unless the command lists the global in `shadowGlobals`. Command flags are `--flag value`, `--flag=value`, `-s value`, booleans as `--flag`, `--no-flag` or `--flag=false`, repeated `--flag` for `string[]`, and everything after `--` as positional words. `help [command]` and `<command> --help` print help without parsing anything else.
+**Flags.** Built in: `--output`/`-o <table|json>` (`--format` is always a synonym), `--help`/`-h`, `--version`/`-v`, and `--yes` (only for destructive commands). Your `globalFlags` may not reuse these names or each other. A command's own flag that clashes with an active global flag is a definition error unless the command lists the global in `shadowGlobals`. Command flags are `--flag value`, `--flag=value`, `-s value`, booleans as `--flag`, `--no-flag` or `--flag=false`, repeated `--flag` for `string[]`, and everything after `--` as positional words. `<command> --help` prints help without checking the rest of the line, so `--help` can be added to a half-typed command. `help [command]` checks the line strictly: extra words or flags are `USAGE`.
 
 **Order of work** (the same for the shell and for MCP): the command parser converts types only; then middleware (which may supply required fields); then `args.validate` (required fields, types, enums; failures are `USAGE` with `details.issues`); then, on the shell, the confirmation; then `execute` with the validated value.
 
@@ -864,17 +881,17 @@ export const get = async (profile: string, url: string): Promise<Response> => {
 
 ### `createMcpServer(options)`
 
-| Option            | Default                                    | Meaning                                                                 |
-| ----------------- | ------------------------------------------ | ----------------------------------------------------------------------- |
-| `namespace`       | required                                   | Names the server (`clientName`) and prefixes tool names.                |
-| `version`         | required                                   | Server version.                                                         |
-| `commands`        | required                                   | All your commands; only those with `mcp: true` become tools.            |
-| `createContext`   | required                                   | `(input, command) => Ctx`.                                              |
-| `errorMap`        | required                                   | From `createErrorMap`.                                                  |
-| `messages`        | required                                   | From `createMessages`.                                                  |
-| `middleware`      | none                                       | The same middleware as `runCli`; `call.channel` is `'mcp'`.             |
-| `toolName`        | `<name>_<path words>`, `-` → `_`           | `(command) => string`. `['note','list']` in `demo` is `demo_note_list`. |
-| `toolDescription` | summary, then a blank line and description | `(command) => string`.                                                  |
+| Option            | Default                                    | Meaning                                                                                                                                   |
+| ----------------- | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `namespace`       | required                                   | Names the server (`clientName`) and prefixes tool names.                                                                                  |
+| `version`         | required                                   | Server version.                                                                                                                           |
+| `commands`        | required                                   | All your commands; only those with `mcp: true` become tools.                                                                              |
+| `createContext`   | required                                   | `(input, command) => Ctx`.                                                                                                                |
+| `errorMap`        | required                                   | From `createErrorMap`.                                                                                                                    |
+| `messages`        | required                                   | From `createMessages`.                                                                                                                    |
+| `middleware`      | none                                       | The same middleware as `runCli`; `call.channel` is `'mcp'`.                                                                               |
+| `toolName`        | `<name>_<path words>`, `-` → `_`           | `(command) => string`. `['note','list']` in `demo` is `demo_note_list`; `defaultToolName(namespace, command)` is exported to build on it. |
+| `toolDescription` | summary, then a blank line and description | `(command) => string`.                                                                                                                    |
 
 It resolves to the SDK's low-level `Server`. Each tool's input schema is the command's `args.jsonSchema()`, and its annotations carry the four hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) and a title.
 
@@ -928,6 +945,35 @@ export const serve = async (): Promise<void> => {
 - A non-zero `exitCode` in an outcome does not change an MCP result; put the state in `data`.
 - Write nothing else to stdout from your own code while serving, or the protocol stream breaks. Use stderr.
 - The SDK v2 is not supported by this release.
+
+### Other exports
+
+- `isCommandDefinitionError(error)`: the brand check for `CommandDefinitionError`, safe across ESM and CommonJS copies.
+- `envGlobals(globals, process.env)`: the values your `globalFlags` take from their environment variables (a blank variable counts as unset); `runCli` uses it, and it is exported for tools that read the same settings outside `runCli`.
+- `pathsOf(command)`: a command's path followed by its alias paths.
+- `missingIssue(field, translator?)` and `invalidIssue(field, issue, translator?)`: the standard wording of validation issues, for a custom `ArgSpec`.
+
+A custom **`ArgSpec`** is:
+
+```ts sketch
+interface ArgSpec {
+  readonly fields: readonly FieldInfo[];
+  validate(input: Readonly<Record<string, unknown>>, translator?: IssueTranslator): ValidationResult;
+  jsonSchema(): JsonObjectSchema;
+}
+```
+
+A custom **`CommandSource`** is:
+
+```ts sketch
+interface CommandSource<Ctx, Env = undefined> {
+  readonly id: string;
+  readonly kind: 'local' | 'remote';
+  load(ctx: LoadContext<Env>): Promise<readonly CommandDefinition<Ctx>[]>;
+}
+```
+
+A `local` source's clashes and rule breaks throw `CommandDefinitionError`; a `remote` source's are skipped with a warning.
 
 ## `cli-spine/testing`
 
