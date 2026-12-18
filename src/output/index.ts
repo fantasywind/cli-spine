@@ -162,7 +162,10 @@ export const renderTable = <Row>(
   const titles = columns.map((column) => sanitizeCell(column.title));
   const cells = rows.map((row) => columns.map((column) => sanitizeCell(column.value(row))));
   const widths = columns.map((_, index) =>
-    Math.max(displayWidth(titles[index] ?? ''), ...cells.map((line) => displayWidth(line[index] ?? ''))),
+    cells.reduce(
+      (widest, line) => Math.max(widest, displayWidth(line[index] ?? '')),
+      displayWidth(titles[index] ?? ''),
+    ),
   );
   const line = (values: readonly string[]): string =>
     columns
