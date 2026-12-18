@@ -305,6 +305,8 @@ export const oauth2Provider = (options: OAuth2ProviderOptions): AuthProvider<OAu
   const isStaleClient = (error: unknown): boolean => {
     // Either the token endpoint said so, or the callback came back with the same `error=`.
     if (!isCliError(error) || (error.code !== 'OAUTH_TOKEN_FAILED' && error.code !== 'AUTH_DENIED')) return false;
+    // A pre-registered client (no registration endpoint) cannot be replaced: report the error as it is.
+    if (prepared !== undefined && prepared.registrationEndpoint === undefined) return false;
     const oauthError = error.details['oauthError'];
     return typeof oauthError === 'string' && CLIENT_ERRORS.has(oauthError);
   };

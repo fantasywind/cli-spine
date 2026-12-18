@@ -130,7 +130,9 @@ export const listenLoopback = async (options: LoopbackOptions): Promise<Loopback
   const handle = (request: IncomingMessage, response: ServerResponse): void => {
     // Once the first valid callback has been seen, nothing else is answered with a success page.
     if (done) return reply(response, 400, t.t('page.badRequest'));
-    if (request.method !== 'GET' || request.headers.host !== `127.0.0.1:${port}`) {
+    // Browsers drop the default port from Host.
+    const hosts = port === 80 ? ['127.0.0.1:80', '127.0.0.1'] : [`127.0.0.1:${port}`];
+    if (request.method !== 'GET' || !hosts.includes(request.headers.host ?? '')) {
       return reply(response, 400, t.t('page.badRequest'));
     }
     const url = new URL(request.url ?? '/', `http://127.0.0.1:${port}`);

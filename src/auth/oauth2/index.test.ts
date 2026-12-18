@@ -379,6 +379,15 @@ describe('discovery, registration and exchange', () => {
     expect(provider.isStaleClient?.(new Error('x'))).toBe(false);
   });
 
+  it('never treats a pre-registered client (no registration endpoint) as stale', async () => {
+    behaviour.registrationEndpoint = undefined;
+    const { provider } = make({}, { id: 'pre-registered', saves: [] });
+    behaviour.token = () => ({ status: 401, body: { error: 'invalid_client' } });
+    const error = await failure(login(provider));
+    expect(codeOf(error)).toBe('OAUTH_TOKEN_FAILED');
+    expect(provider.isStaleClient?.(error)).toBe(false);
+  });
+
   it('treats an AUTH_DENIED carrying invalid_client (from the callback) as stale', async () => {
     const { provider } = make();
     const { CliError } = await import('../../errors/index.js');
