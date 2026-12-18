@@ -65,7 +65,7 @@ export const wrappedCodec = <C>(
 ): CredentialCodec<C> => ({
   decode: (raw) => {
     if (!isRecord(raw)) throw new TypeError('credentials is not an object');
-    return decodeEntries(raw[wrapperKey], isCredential, wrapperKey);
+    return decodeEntries(Object.hasOwn(raw, wrapperKey) ? raw[wrapperKey] : undefined, isCredential, wrapperKey);
   },
   encode: (entries, previousRaw, removed = new Set()) => {
     const previous = isRecord(previousRaw) ? previousRaw : {};
@@ -196,7 +196,8 @@ export class CredentialStore<C> {
           remove: (profile) => {
             removed.add(profile);
             entries = Object.fromEntries(Object.entries(entries).filter(([name]) => name !== profile));
-            dirty = true;
+            // Nothing to write when there was no file to begin with.
+            if (loaded.raw !== undefined) dirty = true;
           },
         };
         const result = await work(tx);
@@ -207,10 +208,9 @@ export class CredentialStore<C> {
               details: { location: lockDir },
             });
           }
-          await this.storage.write(
-            this.key,
-            `${JSON.stringify(this.codec.encode(entries, loaded.raw, removed), null, 2)}\n`,
-          );
+          const text = JSON.stringify(this.codec.encode(entries, loaded.raw, removed), null, 2) as string | undefined;
+          if (text === undefined) throw new TypeError('The credential codec produced nothing to write');
+          await this.storage.write(this.key, `${text}\n`);
         }
         return result;
       },
@@ -229,7 +229,7 @@ export class CredentialStore<C> {
 
 export interface RefreshSpec<C> {
   needsRefresh(credential: C, nowMs: number): boolean;
-  /** Whether `a` and `b` are the same grant (usually: the same refresh token). */
+  /** Whether `a` and `b` are the same grant: the same access and refresh token, so a non-rotating server still counts a new access token as new. */
   sameGrant(a: C, b: C): boolean;
   refresh(credential: C, signal: AbortSignal): Promise<C>;
   /** The refresh was refused for good (revoked or expired grant). */
@@ -343,11 +343,19 @@ export const freshCredential = async <C>(
         const first = await settleWithin(request, timeoutMs);
         if ('timedOut' in first) {
           controller.abort();
-          const endpoint = spec.endpointOf?.(current) ?? 'token endpoint';
+          const endpoint = ((): string => {
+            try {
+              return spec.endpointOf?.(current) ?? 'token endpoint';
+            } catch {
+              return 'token endpoint';
+            }
+          })();
           // The caller gets the timeout now; the lock stays held until the
           // request settles, so the same refresh token is never in flight twice.
           fail(new CliError('REFRESH_FAILED', t.t('refresh.timeout', { endpoint }), { details: { endpoint } }));
-          const late = await settleWithin(request, holdDeadline - Date.now(), true);
+          const left = holdDeadline - Date.now();
+          if (left <= 0) return { kind: 'answered' };
+          const late = await settleWithin(request, left, true);
           if ('timedOut' in late) return { kind: 'answered' };
           if (late.ok) tx.save(profile, late.value);
           else if (spec.isDeadGrant(late.error)) handleDead(tx);
