@@ -535,4 +535,48 @@ describe('errors', () => {
     const loud = await run(['boom'], { sourceList: [localSource<Ctx>([boom])], processEnv: { ACME_DEBUG: '1' } });
     expect(loud.err).toContain('at ');
   });
+
+  it('redacts secrets in a debug stack trace', async () => {
+    const leak = defineCommand<Ctx>({
+      path: ['leak'],
+      summary: 's',
+      args: fromJsonSchema({ type: 'object' }),
+      mcp: false,
+      execute: async () => {
+        throw new Error('GET https://u:pw@host/cb?code=abc failed with Bearer tok123');
+      },
+    });
+    const loud = await run(['leak'], { sourceList: [localSource<Ctx>([leak])], processEnv: { ACME_DEBUG: '1' } });
+    expect(loud.err).not.toMatch(/pw@|abc|tok123/);
+  });
+});
+
+describe('runCli: flags before the command path', () => {
+  it.each([
+    [['-o', 'json', 'doc', 'show', 'x1']],
+    [['--output', 'json', 'doc', 'show', 'x1']],
+    [['--output=json', 'doc', 'show', 'x1']],
+    [['--format', 'json', 'doc', 'show', 'x1']],
+  ])('%j runs the command in JSON', async (argv) => {
+    const result = await run(argv);
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.out)).toMatchObject({ id: 'x1' });
+  });
+
+  it('a stray flag with no command is a usage error, not the root help', async () => {
+    const result = await run(['--bogus']);
+    expect(result.code).toBe(2);
+    expect(result.out).toBe('');
+    expect((await run(['--', 'doc'])).code).toBe(2);
+    expect((await run(['--bogus', '--help'])).code).toBe(0);
+  });
+
+  it('shows help without running the command parser', async () => {
+    const viaWord = await run(['help', 'doc', 'import']);
+    expect(viaWord.code).toBe(0);
+    expect(viaWord.out + viaWord.err).toContain('Import from stdin');
+    const viaFlag = await run(['doc', 'import', '--help']);
+    expect(viaFlag.code).toBe(0);
+    expect(viaFlag.out + viaFlag.err).toContain('Import from stdin');
+  });
 });

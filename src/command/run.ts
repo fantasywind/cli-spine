@@ -1,4 +1,4 @@
-import { CliError, isCliError, usageError } from '../errors/index.js';
+import { CliError, isCliError, redactText, usageError } from '../errors/index.js';
 import { createTranslator, type Translator } from '../i18n/index.js';
 import { createOutput, type Output, type OutputFormat, type OutputSpec } from '../output/index.js';
 import { CommandDefinitionError } from './errors.js';
@@ -11,16 +11,28 @@ import type { CommandInput, CommandSource, LoadContext, RunCliOptions } from './
 
 const BOOLEAN_BUILTINS: ReadonlySet<string> = new Set(['--help', '-h', '--version', '-v', '--yes']);
 
-/** The words of the command path: leading tokens that are not flags, stepping over the built-in switches. */
-const leadingWords = (rest: readonly RestToken[]): readonly RestToken[] => {
-  const words: RestToken[] = [];
-  for (const item of rest) {
-    if (item.token === '--') break;
-    if (BOOLEAN_BUILTINS.has(item.token)) continue;
-    if (item.token.startsWith('-')) break;
-    words.push(item);
-  }
-  return words;
+interface Leading {
+  readonly words: readonly RestToken[];
+  /** A token that is not a built-in flag (or `--`) came before any command word. */
+  readonly stray: string | undefined;
+}
+
+/**
+ * The words of the command path: leading tokens that are not flags,
+ * stepping over the built-in switches. (`--output`/`-o`/`--format` and the
+ * tool's own global flags are already gone: the first pass consumes them.)
+ */
+const leadingWords = (rest: readonly RestToken[]): Leading => {
+  const step = (index: number, words: readonly RestToken[]): Leading => {
+    const item = rest[index];
+    if (item === undefined) return { words, stray: undefined };
+    const token = item.token;
+    if (token === '--') return { words, stray: words.length === 0 ? token : undefined };
+    if (BOOLEAN_BUILTINS.has(token)) return step(index + 1, words);
+    if (token.startsWith('-')) return { words, stray: words.length === 0 ? token : undefined };
+    return step(index + 1, [...words, item]);
+  };
+  return step(0, []);
 };
 
 const isFormat = (value: unknown): value is OutputFormat => value === 'table' || value === 'json';
@@ -57,7 +69,7 @@ export const runCli = async <Ctx, Env = undefined>(
     const scan = parseTokens(argv, { slots: scanSlots(globals), mode: 'scan', command: '', translator: t });
     const toolGlobals = { ...envGlobals(globals, processEnv), ...scan.globals };
     known = toolGlobals;
-    const words = leadingWords(scan.rest);
+    const { words, stray } = leadingWords(scan.rest);
     const first = words[0]?.token;
 
     const tryFallback = async (): Promise<number | null> =>
@@ -115,6 +127,9 @@ export const runCli = async <Ctx, Env = undefined>(
       const out = outputFor(toolGlobals, defaultFormat());
       const names = target.map((word) => word.token);
       if (names.length === 0) {
+        if (stray !== undefined && !lenient.builtin.help) {
+          throw usageError(t.t('usage.extraArguments', { args: stray }));
+        }
         out.help(renderRootHelp(helpEnv, visible));
         return 0;
       }
@@ -132,9 +147,14 @@ export const runCli = async <Ctx, Env = undefined>(
       throw new CliError('UNKNOWN_COMMAND', message, { details: { command: names.join(' '), didYouMean } });
     }
 
-    const used = new Set(
-      [...(helpWord ? words.slice(0, 1) : []), ...target.slice(0, match.length)].map((word) => word.index),
-    );
+    // Help needs no parsing, so a command's own parser (stdin, required input) never stands in its way.
+    const shadowsHelp = (match.command.shadowGlobals ?? []).includes('help');
+    if (helpWord || (lenient.builtin.help && !shadowsHelp)) {
+      outputFor(toolGlobals, defaultFormat()).help(renderCommandHelp(helpEnv, match.command));
+      return 0;
+    }
+
+    const used = new Set(target.slice(0, match.length).map((word) => word.index));
     const parsed = await parseArgs(
       match.command,
       argv.filter((_, index) => !used.has(index)),
@@ -164,7 +184,7 @@ export const runCli = async <Ctx, Env = undefined>(
       );
       return 0;
     }
-    if (parsed.help || helpWord) {
+    if (parsed.help) {
       out.help(renderCommandHelp(helpEnv, command));
       return 0;
     }
@@ -198,7 +218,7 @@ export const runCli = async <Ctx, Env = undefined>(
       error instanceof Error &&
       error.stack !== undefined
     ) {
-      io.stderr.write(`${error.stack}\n`);
+      io.stderr.write(`${redactText(error.stack)}\n`);
     }
     return outputFor(known, format ?? specFor(known).defaultFormat).error(error, options.errorMap);
   }
