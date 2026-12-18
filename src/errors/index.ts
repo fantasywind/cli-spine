@@ -105,7 +105,7 @@ export interface ResolvedError {
 /** Turn anything thrown into the code, message, exit code and redacted details to report. */
 export const resolveError = (error: unknown, map: ResolvedErrorMap): ResolvedError => {
   if (isCliError(error)) {
-    const entry = map.entries[error.code];
+    const entry = Object.prototype.hasOwnProperty.call(map.entries, error.code) ? map.entries[error.code] : undefined;
     return {
       code: entry?.publicCode ?? error.code,
       message: redactText(error.message),
@@ -113,9 +113,17 @@ export const resolveError = (error: unknown, map: ResolvedErrorMap): ResolvedErr
       details: redact(error.details) as Readonly<Record<string, unknown>>,
     };
   }
-  const message = redactText(error instanceof Error ? error.message : String(error));
+  const message = redactText(error instanceof Error ? error.message : printable(error));
   const entry = map.entries['ERROR'];
   return { code: entry?.publicCode ?? 'ERROR', message, exitCode: entry?.exitCode ?? 1, details: {} };
+};
+
+const printable = (value: unknown): string => {
+  try {
+    return String(value);
+  } catch {
+    return '[unprintable error]';
+  }
 };
 
 export const usageError = (message: string, details?: Readonly<Record<string, unknown>>): CliError =>
@@ -124,8 +132,9 @@ export const usageError = (message: string, details?: Readonly<Record<string, un
 const SECRET_KEY =
   /token|secret|password|passwd|authorization|cookie|verifier|auth(orization)?[-_]?code|credential|api[-_]?key|private[-_]?key/i;
 const BEARER = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;
-const URL_USERINFO = /([a-z][a-z0-9+.-]*:\/\/)[^/\s:@]+(:[^/\s@]*)?@/gi;
-const SECRET_PARAM = /([?&#](?:code|state|[a-z_]*token|client_secret|code_verifier|password)=)[^&#\s"']*/gi;
+const URL_USERINFO = /([a-z][a-z0-9+.-]*:\/\/)[^/\s@?#]+@/gi;
+const SECRET_PARAM =
+  /([?&#](?:code|state|[a-z_]*token|client_secret|code_verifier|password|api[-_]?key|secret)=)[^&#\s"']*/gi;
 const MAX_DEPTH = 8;
 
 /** Mask bearer and basic credentials, URL userinfo and secret query parameters inside free text. */

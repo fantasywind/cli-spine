@@ -107,6 +107,17 @@ describe('redaction', () => {
     });
   });
 
+  it('leaves ordinary @ signs alone and masks empty user names', () => {
+    expect(redactText('https://example.com?email=a@b.com')).toBe('https://example.com?email=a@b.com');
+    expect(redactText('https://:secret@example.com/x')).toBe('https://[redacted]@example.com/x');
+    expect(redactText('?api_key=k1&secret=s1')).toBe('?api_key=[redacted]&secret=[redacted]');
+  });
+
+  it('survives values that cannot become strings, and inherited code names', () => {
+    expect(resolveError(Object.create(null), createErrorMap('minimal')).message).toBe('[unprintable error]');
+    expect(resolveError(new CliError('toString', 'm'), createErrorMap('standard')).exitCode).toBe(1);
+  });
+
   it('masks the message as well as the details', () => {
     const resolved = resolveError(
       new CliError('X', 'failed with Bearer secret-token', { details: { token: 't' } }),
