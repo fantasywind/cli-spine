@@ -39,6 +39,10 @@ const fieldLabel = (field: FieldInfo): string =>
       : `--${field.flag}`
     : `--${field.flag} ${valueHint(field)}`;
 
+/** `-c` sets a flag to true, so it cannot sit beside a `--no-` label of a default-true boolean. */
+const shortFor = (field: FieldInfo): string | undefined =>
+  field.type === 'boolean' && field.defaultValue === true ? undefined : field.short;
+
 const fieldText = (field: FieldInfo, t: Translator): string =>
   [
     field.description,
@@ -106,13 +110,16 @@ export const renderGroupHelp = <Ctx>(
 export const renderCommandHelp = <Ctx>(env: HelpEnv<Ctx>, command: CommandDefinition<Ctx>): string => {
   const { namespace, translator: t } = env;
   const label = `${namespace.name} ${command.path.join(' ')}`;
-  const positional = command.args.fields.filter((field) => command.positionals.includes(field.key));
+  const positional = command.positionals.flatMap((key) => {
+    const field = command.args.fields.find((candidate) => candidate.key === key);
+    return field === undefined ? [] : [field];
+  });
   const options = command.args.fields.filter((field) => !command.positionals.includes(field.key));
   const shadowed = new Set(command.shadowGlobals ?? []);
   const globals = env.globals.filter(
     (flag) => !shadowed.has(flag.name) && (flag.builtin !== 'yes' || command.confirm === 'destructive'),
   );
-  const anyShort = options.some((field) => field.short !== undefined);
+  const anyShort = options.some((field) => shortFor(field) !== undefined);
   const usage = [
     label,
     ...command.positionals.map((key) => `<${key}>`),
@@ -133,7 +140,7 @@ export const renderCommandHelp = <Ctx>(env: HelpEnv<Ctx>, command: CommandDefini
     ...section(
       t.t('help.options'),
       table(
-        options.map((field) => [withShort(fieldLabel(field), field.short, anyShort), fieldText(field, t)] as const),
+        options.map((field) => [withShort(fieldLabel(field), shortFor(field), anyShort), fieldText(field, t)] as const),
       ),
     ),
     ...section(t.t('help.globalOptions'), table(globalRows(globals))),

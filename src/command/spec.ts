@@ -29,6 +29,13 @@ export const invalidIssue = (field: string, issue: string, translator: IssueTran
 const nonNull = (variants: readonly JsonSchemaProperty[]): readonly JsonSchemaProperty[] =>
   variants.filter((variant) => variant.type !== 'null' && !(variant.const === null));
 
+const stringsOf = (values: readonly unknown[] | undefined): readonly string[] | null => {
+  const live = values?.filter((value) => value !== null);
+  return live !== undefined && live.length > 0 && live.every((value) => typeof value === 'string')
+    ? (live as readonly string[])
+    : null;
+};
+
 const typeOfProperty = (property: JsonSchemaProperty): FieldType => {
   const variants = nonNull(property.anyOf ?? property.oneOf ?? []);
   if (property.anyOf !== undefined || property.oneOf !== undefined) {
@@ -49,19 +56,11 @@ const typeOfProperty = (property: JsonSchemaProperty): FieldType => {
     case 'array':
       return property.items !== undefined && typeOfProperty(property.items) === 'string' ? 'string[]' : 'json';
     case undefined:
-      if (property.enum !== undefined)
-        return property.enum.every((value) => typeof value === 'string') ? 'string' : 'json';
+      if (property.enum !== undefined) return stringsOf(property.enum) === null ? 'json' : 'string';
       return typeof property.const === 'string' ? 'string' : 'json';
     default:
       return 'json';
   }
-};
-
-const stringsOf = (values: readonly unknown[] | undefined): readonly string[] | null => {
-  const live = values?.filter((value) => value !== null);
-  return live !== undefined && live.length > 0 && live.every((value) => typeof value === 'string')
-    ? (live as readonly string[])
-    : null;
 };
 
 const enumOf = (property: JsonSchemaProperty): readonly string[] | null => {
@@ -90,13 +89,15 @@ export const fieldsFromJsonSchema = (schema: JsonObjectSchema, options: FieldOpt
   if (forbidden !== undefined) throw new CommandDefinitionError(`"${forbidden}" cannot be a field key.`);
   return Object.entries(schema.properties ?? {}).map(([key, property]) => {
     const short = options.shorts !== undefined && Object.hasOwn(options.shorts, key) ? options.shorts[key] : undefined;
+    const type = typeOfProperty(property);
     return {
       key,
       flag: kebab(key),
-      type: typeOfProperty(property),
+      type,
       required: required.has(key),
       description: property.description ?? '',
-      enumValues: enumOf(property),
+      // Only a string or string[] field has choices to check; any other type reads its value as JSON.
+      enumValues: type === 'string' || type === 'string[]' ? enumOf(property) : null,
       defaultValue: property.default,
       ...(short === undefined ? {} : { short }),
     };
@@ -160,7 +161,12 @@ export const fromJsonSchema = (schema: JsonObjectSchema, options: FieldOptions =
       const defaults = Object.fromEntries(step.flatMap((item) => (item.entry === null ? [] : [item.entry])));
       return {
         ok: true,
-        value: { ...Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)), ...defaults },
+        value: {
+          ...Object.fromEntries(
+            Object.entries(input).filter(([key, value]) => value !== undefined && !FORBIDDEN_KEYS.has(key)),
+          ),
+          ...defaults,
+        },
       };
     },
   };

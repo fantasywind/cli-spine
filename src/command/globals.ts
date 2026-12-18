@@ -1,6 +1,7 @@
 import type { ProcessEnv } from '../namespace/index.js';
 import type { Translator } from '../i18n/index.js';
 import { CommandDefinitionError } from './errors.js';
+import { FORBIDDEN_KEYS } from './rules.js';
 import type { GlobalFlagSpec } from './types.js';
 
 export type BuiltinFlag = 'output' | 'help' | 'version' | 'yes';
@@ -58,6 +59,8 @@ export const resolveGlobals = (tool: readonly GlobalFlagSpec[], translator: Tran
   const own: readonly GlobalFlag[] = tool.map((spec) => {
     if (!NAME.test(spec.name))
       throw new CommandDefinitionError(`Global flag name must match ${NAME.source}: ${spec.name}`);
+    if (FORBIDDEN_KEYS.has(spec.name) || FORBIDDEN_KEYS.has(camelCase(spec.name)))
+      throw new CommandDefinitionError(`Global flag name cannot be "${spec.name}".`);
     if (spec.short !== undefined && !SHORT.test(spec.short))
       throw new CommandDefinitionError(`Global flag short must be one letter: ${spec.short}`);
     return {

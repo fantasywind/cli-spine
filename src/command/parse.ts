@@ -250,6 +250,47 @@ export const parseTokens = (tokens: readonly string[], options: ParseTokensOptio
   return { input, globals, builtin, positionals, rest, separator };
 };
 
+/**
+ * The rest of the line behind `<command> --version`. Held to the command's
+ * own rules, except that `--yes` is not accepted (nothing runs) and a bare
+ * `--` is an error. A command with `parseInput` cannot have undeclared flags
+ * checked (its parser does not run), but declared flags are still validated
+ * and a stray positional word is refused.
+ */
+export const checkVersionTokens = <Ctx>(
+  command: CommandDefinition<Ctx>,
+  tokens: readonly string[],
+  options: { readonly globals: readonly GlobalFlag[]; readonly translator: Translator },
+): void => {
+  const { translator: t } = options;
+  const custom = command.parseInput !== undefined;
+  const slots = commandSlots(command, options.globals, false).filter(
+    (slot) => !(slot.sink.kind === 'builtin' && slot.sink.key === 'yes'),
+  );
+  const parsed = parseTokens(tokens, {
+    slots,
+    mode: custom ? 'strip' : 'strict',
+    command: command.path.join(' '),
+    translator: t,
+  });
+  const extra = (args: readonly string[]): never => {
+    throw usageError(t.t('usage.extraArguments', { args: args.join(' ') }));
+  };
+  if (!custom) {
+    // Positionals are bound (and counted) by parseArgs; only a trailing `--` is left to refuse.
+    if (parsed.separator && tokens[tokens.length - 1] === '--') extra(['--']);
+    return;
+  }
+  if (parsed.separator) extra(tokens.slice(tokens.indexOf('--')));
+  // A word that does not follow an undeclared flag cannot be that flag's value.
+  const stray = parsed.rest.filter((item, position) => {
+    if (item.token.startsWith('-')) return false;
+    const before = parsed.rest[position - 1];
+    return !(before !== undefined && before.index === item.index - 1 && before.token.startsWith('-'));
+  });
+  if (stray.length > 0) extra(stray.map((item) => item.token));
+};
+
 export interface ParseOptions {
   readonly globals: readonly GlobalFlag[];
   readonly translator: Translator;

@@ -4,7 +4,15 @@ import { createOutput, type Output, type OutputFormat, type OutputSpec } from '.
 import { isCommandDefinitionError } from './errors.js';
 import { envGlobals, resolveGlobals, type BuiltinFlag, type GlobalFlag } from './globals.js';
 import { renderCommandHelp, renderGroupHelp, renderRootHelp, type HelpEnv } from './help.js';
-import { allGlobalSlots, commandSlots, parseArgs, parseTokens, scanSlots, type RestToken } from './parse.js';
+import {
+  allGlobalSlots,
+  checkVersionTokens,
+  commandSlots,
+  parseArgs,
+  parseTokens,
+  scanSlots,
+  type RestToken,
+} from './parse.js';
 import { invokeCommand } from './pipeline.js';
 import { createRegistry, type RegistryEntry } from './registry.js';
 import type { CommandInput, CommandSource, LoadContext, RunCliOptions } from './types.js';
@@ -185,19 +193,10 @@ export const runCli = async <Ctx, Env = undefined>(
     const earlyFormat = early.globals['output'];
     format = isFormat(earlyFormat) ? earlyFormat : undefined;
     if (helpWord || early.builtin.help) {
+      // `help <command> …` is not an explicit --help: it is held to the rules
+      // of `help <group>` (no extra words, `--`, `--yes`, `--version` or unknown flags).
       if (!early.builtin.help) {
-        // `help <command> --bogus` fails the way `help <group> --bogus` does.
-        parseTokens(
-          argv.filter((_, index) => !used.has(index) && index !== words[0]?.index),
-          {
-            slots: commandSlots(match.command, globals, custom).filter(
-              (slot) => !(slot.sink.kind === 'builtin' && slot.sink.key === 'version'),
-            ),
-            mode: custom ? 'strip' : 'strict',
-            command: match.command.path.join(' '),
-            translator: t,
-          },
-        );
+        rejectLeftovers(new Set([...used, ...(words[0] === undefined ? [] : [words[0].index])]), false, HELP_EXCLUDED);
       }
       outputFor(known, defaultFormat()).help(renderCommandHelp(helpEnv, match.command));
       return 0;
@@ -215,6 +214,9 @@ export const runCli = async <Ctx, Env = undefined>(
       },
     };
     // --version still holds the rest of the line to the command's rules.
+    if (early.builtin.version) {
+      checkVersionTokens(match.command, tokens, { globals, translator: t });
+    }
     const parsed = await parseArgs(match.command, tokens, parseOptions);
     if (early.builtin.version) return printVersion();
     // Not the first pass's values: a flag the command shadows belongs to the command.

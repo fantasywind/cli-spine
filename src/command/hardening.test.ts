@@ -443,3 +443,120 @@ describe('P2', () => {
     expect(data(ok.out)['limit']).toBe(9007199254740991);
   });
 });
+
+describe('R5: help <cmd> and <cmd> --version are strict', () => {
+  const customRun = (argv: readonly string[]): ReturnType<typeof run> => run(argv, { sourceList: extra });
+
+  it.each([
+    [['help', 'doc', 'show', 'extra']],
+    [['help', 'doc', 'show', '--']],
+    [['help', 'doc', 'show', '--', '--bogus']],
+    [['help', 'doc', 'remove', '--yes']],
+    [['--yes', 'help', 'doc', 'remove']],
+    [['help', 'doc', 'show', '--version']],
+    [['help', 'doc', 'list', '--limit', '1']],
+    [['help', 'doc', 'list', '--limit', 'abc']],
+    [['help', 'read', '--bogus']],
+    [['help', 'read', '--query', '-v']],
+    [['help', 'doc', 'show', 'lsit']],
+  ])('%j is a usage error', async (argv) => {
+    expect((await customRun(argv)).code).toBe(2);
+  });
+
+  it('help <cmd> still prints help', async () => {
+    const result = await customRun(['help', 'doc', 'show']);
+    expect([result.code, result.out]).toEqual([0, expect.stringContaining('acme doc show')]);
+    expect((await customRun(['help', 'read', '--output', 'json'])).code).toBe(0);
+  });
+
+  it.each([
+    [['doc', 'remove', 'a', '--version', '--yes']],
+    [['--yes', 'doc', 'remove', 'a', '--version']],
+    [['doc', 'show', 'a', '--version', '--']],
+    [['read', '--version', '--']],
+    [['read', '--version', '--', 'x']],
+    [['read', '--version', 'extra']],
+    [['read', '--version', '--query']],
+  ])('%j is a usage error', async (argv) => {
+    expect((await customRun(argv)).code).toBe(2);
+  });
+
+  it('<custom> --version accepts declared flags and the values of undeclared ones', async () => {
+    for (const argv of [
+      ['read', '--version', '--query', 'x'],
+      ['read', '--version', '--undeclared', 'x'],
+      ['read', '--version', '--verbose'],
+    ]) {
+      expect(await customRun(argv)).toMatchObject({ code: 0, out: 'acme 1.2.3\n' });
+    }
+  });
+});
+
+describe('R5: prototype keys and nullable enums', () => {
+  it('fromJsonSchema drops forbidden unknown keys', () => {
+    const spec = fromJsonSchema({ type: 'object', properties: { a: { type: 'string' } } });
+    const input = JSON.parse('{"a":"x","__proto__":{"p":1},"constructor":2,"prototype":3,"keep":4}') as Record<
+      string,
+      unknown
+    >;
+    const result = spec.validate(input);
+    expect(result.ok && Object.keys(result.value)).toEqual(['a', 'keep']);
+  });
+
+  it.each(['constructor', 'prototype'])('rejects a global flag named %s', (name) => {
+    expect(() => resolveGlobals([{ name, type: 'string', description: 'x' }], translator)).toThrow(
+      CommandDefinitionError,
+    );
+  });
+
+  const field = (property: Record<string, unknown>): Pick<FieldInfo, 'type' | 'enumValues'> | undefined =>
+    fieldsFromJsonSchema({ type: 'object', properties: { p: property } }).map(({ type, enumValues }) => ({
+      type,
+      enumValues,
+    }))[0];
+
+  it('an untyped enum with null is a string with choices', () => {
+    expect(field({ enum: ['a', 'b', null] })).toEqual({ type: 'string', enumValues: ['a', 'b'] });
+    expect(field({ enum: [null] })).toEqual({ type: 'json', enumValues: null });
+  });
+
+  it('mixed containers get no choices', () => {
+    expect(
+      field({
+        anyOf: [
+          { type: 'string', enum: ['a'] },
+          { type: 'array', items: { type: 'string', enum: ['b'] } },
+        ],
+      }),
+    ).toEqual({ type: 'json', enumValues: null });
+    expect(field({ type: ['array', 'string'], items: { enum: ['a'] } })).toEqual({ type: 'json', enumValues: null });
+  });
+});
+
+describe('R5: help layout', () => {
+  const layout = defineCommand<Ctx>({
+    path: ['layout'],
+    summary: 'Layout',
+    args: fromJsonSchema(
+      {
+        type: 'object',
+        properties: {
+          second: { type: 'string', description: 'Second' },
+          first: { type: 'string', description: 'First' },
+          color: { type: 'boolean', default: true, description: 'Color' },
+        },
+      },
+      { shorts: { color: 'c' } },
+    ),
+    positionals: ['first', 'second'],
+    mcp: false,
+    execute: async (input) => ({ data: input }),
+  });
+
+  it('lists arguments in positional order and keeps -c off --no-color', async () => {
+    const out = (await run(['layout', '--help'], { sourceList: [localSource<Ctx>([layout])] })).out;
+    expect(out.indexOf('<first>')).toBeLessThan(out.indexOf('<second>'));
+    expect(out).toContain('--no-color');
+    expect(out).not.toContain('-c, --no-color');
+  });
+});
