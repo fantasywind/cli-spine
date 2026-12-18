@@ -354,6 +354,8 @@ describe('reclaim guard and disturbed locks', () => {
       return 'done';
     }).catch((error: unknown) => error);
     expect(caught).toMatchObject({ code: 'LOCK_LOST' });
+    // Still its own lock, so it is removed rather than left to block the next caller.
+    expect(existsSync(lock.dir)).toBe(false);
   });
 
   it('only one reclaimer at a time: a fresh guard defers, a stale guard is cleared', () => {

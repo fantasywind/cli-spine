@@ -330,23 +330,48 @@ const removeIfStill = (
  * remove locks concurrently. Held for a few system calls; one left behind by
  * a crash is cleared once older than `guardStaleMs`.
  */
-const guardStaleMsOf = (staleMs: number): number => Math.min(5_000, Math.max(250, Math.floor(staleMs / 4)));
+const guardStaleMsOf = (staleMs: number): number => Math.min(5_000, Math.max(50, Math.floor(staleMs / 4)));
+
+const GUARD_TOKEN_FILE = 'token';
+
+const guardToken = (guard: string): string | null => {
+  try {
+    return readFileSync(join(guard, GUARD_TOKEN_FILE), 'utf8');
+  } catch {
+    return null;
+  }
+};
+
+/** Clear a guard left by a crash: moved aside first, deleted only if the one moved is still old. */
+const clearStaleGuard = (guard: string, staleMs: number): void => {
+  try {
+    if (Date.now() - statSync(guard).mtimeMs <= guardStaleMsOf(staleMs)) return;
+    const tomb = tombFor(guard);
+    renameSync(guard, tomb);
+    if (Date.now() - statSync(tomb).mtimeMs > guardStaleMsOf(staleMs)) rmSync(tomb, { recursive: true, force: true });
+    else moveUnlessTaken(tomb, guard);
+  } catch {
+    // Gone already, or someone else is clearing it.
+  }
+};
 
 const tryGuard = (lockDir: string, staleMs: number): (() => void) | null => {
   const guard = `${lockDir}.reclaim`;
   try {
     mkdirSync(guard, { mode: 0o700 });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return null;
-    try {
-      if (Date.now() - statSync(guard).mtimeMs > guardStaleMsOf(staleMs))
-        rmSync(guard, { recursive: true, force: true });
-    } catch {
-      // Gone already.
-    }
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') clearStaleGuard(guard, staleMs);
+    return null;
+  }
+  const token = randomUUID();
+  try {
+    writeFileSync(join(guard, GUARD_TOKEN_FILE), token, { mode: 0o600 });
+  } catch {
     return null;
   }
   return (): void => {
+    // Only our own guard: after a long pause it may be a successor's.
+    if (guardToken(guard) !== token) return;
     try {
       rmSync(guard, { recursive: true, force: true });
     } catch {
@@ -504,7 +529,19 @@ export const withDirLock = async <T>(input: LockRef, work: () => Promise<T>, opt
       releaseGuard = tryGuard(ref.dir, resolved.staleMs);
     }
     try {
-      if (!stillMine(ref.dir, owned.identity) || removeIfStill(ref.dir, owned.identity) !== 'removed') lost = true;
+      if (identityOf(ref.dir) !== owned.identity) {
+        // Someone else's lock now: never touch it.
+        lost = true;
+      } else {
+        // Ours, disturbed or not: remove it, and judge the marker on the
+        // directory actually moved aside.
+        let disturbed = false;
+        const removed = removeIfStill(ref.dir, owned.identity, (tomb) => {
+          disturbed = isDisturbed(tomb);
+          return true;
+        });
+        if (removed !== 'removed' || disturbed) lost = true;
+      }
     } finally {
       releaseGuard?.();
     }
