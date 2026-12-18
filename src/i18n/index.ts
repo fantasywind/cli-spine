@@ -166,7 +166,8 @@ export interface MessageCatalog {
 /** The built-in strings for `locale`, with `overrides` applied. */
 export const createMessages = (locale: Locale, overrides: Partial<Messages> = {}): Messages => ({
   ...(locale === 'zh-TW' ? ZH_TW : EN),
-  ...overrides,
+  // An override left undefined keeps the built-in string.
+  ...Object.fromEntries(Object.entries(overrides).filter(([, value]) => typeof value === 'string')),
 });
 
 /** Fill `{name}` placeholders; unknown placeholders are left as written. */

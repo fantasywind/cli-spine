@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createMessages, createTranslator, format } from './index.js';
+import { createMessages, createTranslator, format, type Messages } from './index.js';
 
 describe('i18n', () => {
   it('both locales have the same keys and no empty string', () => {
@@ -21,5 +21,12 @@ describe('i18n', () => {
     expect(format('a {x} {y}', { x: 1 })).toBe('a 1 {y}');
     const t = createTranslator('tool', createMessages('en', { 'auth.notLoggedIn': 'Log in with {cli} login' }));
     expect(t.t('auth.notLoggedIn')).toBe('Log in with tool login');
+  });
+});
+
+describe('message overrides', () => {
+  it('keeps the built-in string when an override is undefined', () => {
+    const overrides = { 'auth.openUrl': undefined } as unknown as Partial<Messages>;
+    expect(createMessages('en', overrides)['auth.openUrl']).toBe(createMessages('en')['auth.openUrl']);
   });
 });
