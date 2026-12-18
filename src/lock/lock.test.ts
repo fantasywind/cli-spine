@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -294,4 +295,42 @@ describe('mutual exclusion across processes', () => {
     );
     expect(total).toBe(100);
   });
+});
+
+describe('lock edge cases', () => {
+  it('refuses options that would wait forever', () => {
+    expect(() => resolveLockOptions({ waitMs: Number.NaN })).toThrow(RangeError);
+    expect(() => resolveLockOptions({ staleMs: Number.POSITIVE_INFINITY })).toThrow(RangeError);
+    expect(() => resolveLockOptions({ pollMs: -1 })).toThrow(RangeError);
+    expect(() => resolveLockOptions({ maxHoldMs: Number.NaN })).toThrow(RangeError);
+  });
+
+  it('asking whether a lock is held creates nothing', () => {
+    expect(holdsLock(join(root, 'missing', 'deeper', 'x.lock'))).toBe(false);
+    expect(existsSync(join(root, 'missing'))).toBe(false);
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    'a stale lock that cannot be moved ends in LOCK_TIMEOUT, not a busy loop',
+    async () => {
+      const parent = join(root, 'locked');
+      mkdirSync(parent);
+      plantLock(join(parent, 'x.lock'), { pid: deadPid(), token: 'old', host: hostname() }, 0);
+      chmodSync(parent, 0o500);
+      try {
+        let ticks = 0;
+        const ticker = setInterval(() => (ticks += 1), 5);
+        const caught = await withDirLock({ dir: join(parent, 'x.lock'), mode: 'mkdir' }, async () => 1, {
+          staleMs: 100,
+          waitMs: 400,
+          pollMs: 10,
+        }).catch((error: unknown) => error);
+        clearInterval(ticker);
+        expect(caught).toMatchObject({ code: expect.stringMatching(/LOCK_TIMEOUT|EACCES/) as unknown });
+        expect(ticks).toBeGreaterThan(10);
+      } finally {
+        chmodSync(parent, 0o700);
+      }
+    },
+  );
 });

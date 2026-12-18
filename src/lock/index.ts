@@ -48,6 +48,7 @@ export interface LockRef {
   readonly mode: LockMode;
 }
 
+/** @internal For tests: not covered by semantic versioning. */
 export interface LockTestHooks {
   /** Runs after a lock is judged stale, before it is moved aside. */
   readonly afterJudged?: () => void;
@@ -92,16 +93,22 @@ export const resolveLockOptions = (options: LockOptions = {}): ResolvedLockOptio
   const staleMs = options.staleMs ?? DEFAULT_STALE_MS;
   const waitMs = options.waitMs ?? staleMs + 15_000;
   const heartbeatMs = options.heartbeatMs ?? Math.floor(staleMs / 4);
-  if (!(staleMs > 0)) throw new RangeError('staleMs must be positive');
-  if (waitMs <= staleMs) throw new RangeError('waitMs must exceed staleMs, so a waiter outlives a stale holder');
-  if (!(heartbeatMs > 0) || heartbeatMs >= staleMs / 2)
+  const pollMs = options.pollMs ?? 50;
+  const maxHoldMs = options.maxHoldMs ?? staleMs * 5;
+  const finite = (value: number): boolean => Number.isFinite(value);
+  if (!(finite(staleMs) && staleMs > 0)) throw new RangeError('staleMs must be a positive finite number');
+  if (!(finite(waitMs) && waitMs > staleMs))
+    throw new RangeError('waitMs must exceed staleMs, so a waiter outlives a stale holder');
+  if (!(finite(heartbeatMs) && heartbeatMs > 0 && heartbeatMs < staleMs / 2))
     throw new RangeError('heartbeatMs must be positive and below staleMs / 2');
+  if (!(finite(pollMs) && pollMs >= 0)) throw new RangeError('pollMs must be a finite number, zero or more');
+  if (!(finite(maxHoldMs) && maxHoldMs > 0)) throw new RangeError('maxHoldMs must be a positive finite number');
   return {
     staleMs,
     waitMs,
-    pollMs: options.pollMs ?? 50,
+    pollMs,
     heartbeatMs,
-    maxHoldMs: options.maxHoldMs ?? staleMs * 5,
+    maxHoldMs,
     allowNested: options.allowNested ?? false,
     hooks: options.hooks ?? {},
     translator: options.translator ?? defaultTranslator,
@@ -251,26 +258,28 @@ const readPidFile = (lockDir: string): number | null => {
 
 const tombFor = (lockDir: string): string => `${lockDir}.stale.${process.pid}.${randomUUID()}`;
 
+type RemoveResult = 'removed' | 'missing' | 'mismatch' | 'error';
+
 /**
  * Move the lock aside and delete it, but only while it is still the
  * directory `expected` names. Anything else moved by mistake is put back and
- * never deleted. Returns whether the expected lock is gone.
+ * never deleted.
  */
-const removeIfStill = (lockDir: string, expected: LockIdentity): boolean => {
+const removeIfStill = (lockDir: string, expected: LockIdentity): RemoveResult => {
   const tomb = tombFor(lockDir);
   try {
     renameSync(lockDir, tomb);
-  } catch {
-    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'error';
   }
   if (identityOf(tomb) === expected) {
     rmSync(tomb, { recursive: true, force: true });
-    return true;
+    return 'removed';
   }
   // A newer owner's lock: put it back; if the path is taken meanwhile, leave
   // the tombstone in place rather than delete someone's lock.
   moveUnlessTaken(tomb, lockDir);
-  return false;
+  return 'mismatch';
 };
 
 /**
@@ -294,36 +303,38 @@ export const reclaimStaleLock = (lockDir: string, staleMs: number, hooks: LockTe
   // `judged` names; removeIfStill only ever deletes `judged` itself.
   if (identityOf(lockDir) !== judged) return true;
   hooks.afterJudged?.();
-  return removeIfStill(lockDir, judged);
+  const removed = removeIfStill(lockDir, judged);
+  return removed === 'removed' || removed === 'missing';
 };
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+const yieldOnce = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
 const acquire = async (ref: LockRef, options: ResolvedLockOptions): Promise<Owned> => {
-  mkdirSync(dirname(ref.dir), { recursive: true, mode: 0o700 });
   const deadline = Date.now() + options.waitMs;
   for (;;) {
     const owned = ref.mode === 'mkdir' ? tryCreateMkdir(ref.dir, options.hooks) : tryCreateStaged(ref.dir);
     if (owned !== null) return owned;
-    if (reclaimStaleLock(ref.dir, options.staleMs, options.hooks)) continue;
+    const reclaimed = reclaimStaleLock(ref.dir, options.staleMs, options.hooks);
     if (Date.now() > deadline) {
       throw new CliError('LOCK_TIMEOUT', options.translator.t('lock.timeout', { location: ref.dir }), {
         details: { location: ref.dir },
       });
     }
-    await sleep(options.pollMs);
+    // Retry at once after a takeover, but always give the event loop a turn.
+    await (reclaimed ? yieldOnce() : sleep(options.pollMs));
   }
 };
 
 /**
- * The absolute, symlink-resolved form of a lock path (through its parent,
- * which exists once acquiring starts), so `/var/x` and `/private/var/x` or a
- * relative path name the same lock.
+ * The absolute, symlink-resolved form of a lock path (through its parent),
+ * so `/var/x` and `/private/var/x` or a relative path name the same lock.
+ * Creates nothing: `withDirLock` creates the parent before normalising.
  */
 export const normalizeLockRef = (ref: LockRef): LockRef => {
   const absolute = resolve(ref.dir);
   const parent = dirname(absolute);
-  mkdirSync(parent, { recursive: true, mode: 0o700 });
   let realParent = parent;
   try {
     realParent = realpathSync(parent);
@@ -360,6 +371,7 @@ export const holdsLock = (input: string): boolean => {
  */
 export const withDirLock = async <T>(input: LockRef, work: () => Promise<T>, options: LockOptions = {}): Promise<T> => {
   const resolved = resolveLockOptions(options);
+  mkdirSync(dirname(resolve(input.dir)), { recursive: true, mode: 0o700 });
   const ref = normalizeLockRef(input);
   const state = sharedState();
   const flow = state.flowLocks.getStore() ?? new Map<string, string>();
@@ -397,13 +409,17 @@ export const withDirLock = async <T>(input: LockRef, work: () => Promise<T>, opt
   const release = (): void => {
     clearInterval(heartbeat);
     if (state.heldLocks.get(ref.dir) === owned.token) state.heldLocks.delete(ref.dir);
-    if (identityOf(ref.dir) !== owned.identity || !removeIfStill(ref.dir, owned.identity)) lost = true;
+    if (identityOf(ref.dir) !== owned.identity || removeIfStill(ref.dir, owned.identity) !== 'removed') lost = true;
   };
   let result: T;
   try {
     result = await state.flowLocks.run(new Map([...flow, [ref.dir, owned.token]]), work);
   } catch (error) {
-    release();
+    try {
+      release();
+    } catch {
+      // Keep `work`'s own error.
+    }
     throw error;
   }
   release();
