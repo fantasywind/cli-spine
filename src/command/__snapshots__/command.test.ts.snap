@@ -1,162 +1,152 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`help > prints root, group and command help (en) > command en 1`] = `
-"acme doc list — List documents
+"acme doc list [options]
 
 Lists every document the organization can see.
 
-Usage
-  acme doc list [options]
-
-Aliases
-  acme d ls
+Aliases: acme d ls
 
 Options
-  -g, --org <string>     Organization [required]
-      --limit <integer>  Page size [default 10]
-      --tag <string>...  Tag filter
-      --verbose          More detail
-      --filter <json>    Raw filter
-      --kind a|b         Kind
+  -g, --org      Organization                                [string] [required]
+      --limit    Page size                                [integer] [default 10]
+      --tag      Tag filter                                              [array]
+      --verbose  More detail                                           [boolean]
+      --filter   Raw filter                                               [json]
+      --kind     Kind                                    [string] [choices a, b]
 
 Global options
-  -o, --output <table|json>  Output format: table or json
-  -h, --help                 Show help
-  -v, --version              Show the version
+  -o, --output   Output format: table, json             [string] [default table]
+  -h, --help     Show help                                             [boolean]
+  -v, --version  Show the version                                      [boolean]
 "
 `;
 
 exports[`help > prints root, group and command help (en) > destructive command en 1`] = `
-"acme doc remove — Remove a document
+"acme doc remove <id>
 
-Usage
-  acme doc remove <id>
+Remove a document
 
 Arguments
-  <id>  [required]
+  <id>                                                       [string] [required]
 
 Global options
-  -o, --output <table|json>  Output format: table or json
-  -h, --help                 Show help
-  -v, --version              Show the version
-      --yes                  Run an irreversible command without asking
+  -o, --output   Output format: table, json             [string] [default table]
+  -h, --help     Show help                                             [boolean]
+  -v, --version  Show the version                                      [boolean]
+      --yes      Run an irreversible command without asking            [boolean]
 "
 `;
 
 exports[`help > prints root, group and command help (en) > group en 1`] = `
-"Commands under acme doc
+"acme doc
 
-  doc list      List documents
-  doc show      Show a document
-  doc remove    Remove a document
-  doc download  Download a document
-  doc import    Import from stdin
+Commands
+  acme doc list           List documents
+  acme doc show <id>      Show a document
+  acme doc remove <id>    Remove a document
+  acme doc download <id>  Download a document
+  acme doc import         Import from stdin
+
+Global options
+  -o, --output   Output format: table, json             [string] [default table]
+  -h, --help     Show help                                             [boolean]
+  -v, --version  Show the version                                      [boolean]
 
 Run acme <command> --help for its options.
 "
 `;
 
 exports[`help > prints root, group and command help (en) > root en 1`] = `
-"Acme CLI 1.2.3
+"acme <command> [options]
 
-Usage
-  acme <command> [options]
+Acme CLI 1.2.3
 
 Commands
-  doc list      List documents
-  doc show      Show a document
-  doc remove    Remove a document
-  doc download  Download a document
-  doc import    Import from stdin
-  status        Show status
+  acme doc     list, show, remove, download, import
+  acme status  Show status
 
 Global options
-  -o, --output <table|json>  Output format: table or json
-  -h, --help                 Show help
-  -v, --version              Show the version
-      --yes                  Run an irreversible command without asking
+  -o, --output   Output format: table, json             [string] [default table]
+  -h, --help     Show help                                             [boolean]
+  -v, --version  Show the version                                      [boolean]
 
 Run acme <command> --help for its options.
 "
 `;
 
 exports[`help > prints root, group and command help (en) > shadowed command en 1`] = `
-"acme doc download — Download a document
+"acme doc download <id> [options]
 
-Usage
-  acme doc download <id> [options]
+Download a document
 
 Arguments
-  <id>  [required]
+  <id>                                                       [string] [required]
 
 Options
-  -o, --output <string>  Target file
+  -o, --output  Target file                                             [string]
 
 Global options
-  -h, --help     Show help
-  -v, --version  Show the version
+  -h, --help     Show help                                             [boolean]
+  -v, --version  Show the version                                      [boolean]
 "
 `;
 
 exports[`help > prints zh-TW help > command zh-TW 1`] = `
-"acme doc list — List documents
+"acme doc list [選項]
 
 Lists every document the organization can see.
 
-用法
-  acme doc list [選項]
+別名：acme d ls
 
-別名
-  acme d ls
-
-參數
-  -g, --org <string>     Organization [必填]
-      --limit <integer>  Page size [預設 10]
-      --tag <string>...  Tag filter
-      --verbose          More detail
-      --filter <json>    Raw filter
-      --kind a|b         Kind
+選項
+  -g, --org      Organization                                      [字串] [必填]
+      --limit    Page size                                      [整數] [預設 10]
+      --tag      Tag filter                                               [陣列]
+      --verbose  More detail                                              [布林]
+      --filter   Raw filter                                               [json]
+      --kind     Kind                                       [字串] [可選值 a、b]
 
 全域選項
-  -o, --output <table|json>  輸出格式：table 或 json
-  -h, --help                 顯示說明
-  -v, --version              顯示版本
+  -o, --output   輸出格式：table、json                       [字串] [預設 table]
+  -h, --help     顯示說明                                                 [布林]
+  -v, --version  顯示版本                                                 [布林]
 "
 `;
 
 exports[`help > prints zh-TW help > group zh-TW 1`] = `
-"acme doc 的指令
+"acme doc
 
-  doc list      List documents
-  doc show      Show a document
-  doc remove    Remove a document
-  doc download  Download a document
-  doc import    Import from stdin
+指令
+  acme doc list           List documents
+  acme doc show <id>      Show a document
+  acme doc remove <id>    Remove a document
+  acme doc download <id>  Download a document
+  acme doc import         Import from stdin
 
-各指令的參數：acme <指令> --help
+全域選項
+  -o, --output   輸出格式：table、json                       [字串] [預設 table]
+  -h, --help     顯示說明                                                 [布林]
+  -v, --version  顯示版本                                                 [布林]
+
+各指令的選項：acme <指令> --help
 "
 `;
 
 exports[`help > prints zh-TW help > root zh-TW 1`] = `
-"Acme CLI 1.2.3
+"acme <指令> [選項]
 
-用法
-  acme <指令> [選項]
+Acme CLI 1.2.3
 
 指令
-  doc list      List documents
-  doc show      Show a document
-  doc remove    Remove a document
-  doc download  Download a document
-  doc import    Import from stdin
-  status        Show status
+  acme doc     list、show、remove、download、import
+  acme status  Show status
 
 全域選項
-  -o, --output <table|json>  輸出格式：table 或 json
-  -h, --help                 顯示說明
-  -v, --version              顯示版本
-      --yes                  不詢問，直接執行不可逆操作
+  -o, --output   輸出格式：table、json                       [字串] [預設 table]
+  -h, --help     顯示說明                                                 [布林]
+  -v, --version  顯示版本                                                 [布林]
 
-各指令的參數：acme <指令> --help
+各指令的選項：acme <指令> --help
 "
 `;

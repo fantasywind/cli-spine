@@ -212,7 +212,7 @@ describe('cachedListSource', () => {
         processEnv: {},
       });
       expect(code).toBe(0);
-      expect(out.join('')).toContain('tool builtin');
+      expect(out.join('')).toContain('builtin');
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
