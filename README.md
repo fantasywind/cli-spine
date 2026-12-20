@@ -9,7 +9,8 @@ It is a library, not a framework. Each part can be used alone. The [guide](docs/
 - **Credentials**: a store with a pluggable on-disk layout, and `freshCredential`, which refreshes a token once even when many processes ask at the same time, and never sends the same refresh token from two processes at once.
 - **Errors**: `CliError` with an error-code → exit-code map you can override, and redaction of secrets in messages and details.
 - **Output**: JSON or aligned tables (CJK and emoji widths), one JSON error envelope.
-- **Commands**: define a command once; run it from argv with `--help`, or expose it as an MCP tool over stdio. Commands come from local definitions or a cached remote catalogue.
+- **Commands**: define a command once; run it from argv with `--help` (grouped, wrapped to the terminal width), or expose it as an MCP tool over stdio. Commands come from local definitions or a cached remote catalogue.
+- **Update reminder**: a quiet "a newer version exists" notice on stderr (or appended to an MCP tool result), at most once per interval.
 - **Login**: a loopback OAuth 2.0 flow with PKCE, state check, a confirmation code, and an OAuth 2.0 provider with RFC 8414/9728 discovery and RFC 7591 registration.
 - **i18n**: every user-facing string comes from a table (`en`, `zh-TW`) you can override.
 - **Config**: non-secret settings in one private file, changed under the same lock.
@@ -21,9 +22,9 @@ It is a library, not a framework. Each part can be used alone. The [guide](docs/
 Releases are published as tarballs on GitHub, not on npm. Install the tarball by URL:
 
 ```sh
-pnpm add https://github.com/fantasywind/cli-spine/releases/download/v0.1.0/cli-spine-0.1.0.tgz
+pnpm add https://github.com/fantasywind/cli-spine/releases/download/v0.2.0/cli-spine-0.2.0.tgz
 # or
-npm install https://github.com/fantasywind/cli-spine/releases/download/v0.1.0/cli-spine-0.1.0.tgz
+npm install https://github.com/fantasywind/cli-spine/releases/download/v0.2.0/cli-spine-0.2.0.tgz
 ```
 
 A published tarball is never replaced, so the lockfile's integrity hash stays valid.
@@ -52,11 +53,12 @@ Without the MCP SDK, `createMcpServer` rejects with `MCP_UNAVAILABLE`; the rest 
 | [`cli-spine/storage`](docs/guide.md#cli-spinestorage)         | `StorageBackend`, `createFileStorage`                             |
 | [`cli-spine/credentials`](docs/guide.md#cli-spinecredentials) | `CredentialStore`, `flatCodec`, `wrappedCodec`, `freshCredential` |
 | [`cli-spine/config`](docs/guide.md#cli-spineconfig)           | `ConfigStore`                                                     |
-| [`cli-spine/command`](docs/guide.md#cli-spinecommand)         | `defineCommand`, sources, `runCli`                                |
+| [`cli-spine/command`](docs/guide.md#cli-spinecommand)         | `defineCommand`, `defineGroup`, sources, `runCli`                 |
 | [`cli-spine/zod`](docs/guide.md#cli-spinezod)                 | `fromZod` (peer: `zod`)                                           |
 | [`cli-spine/mcp`](docs/guide.md#cli-spinemcp)                 | `createMcpServer`, `startMcpStdio` (peer: MCP SDK)                |
 | [`cli-spine/auth`](docs/guide.md#cli-spineauth)               | `runLoopbackLogin`, `logout`, PKCE, loopback listener             |
 | [`cli-spine/auth/oauth2`](docs/guide.md#cli-spineauthoauth2)  | `oauth2Provider`                                                  |
+| [`cli-spine/update`](docs/guide.md#cli-spineupdate)           | `createUpdateNotifier`, version comparison                        |
 | [`cli-spine/testing`](docs/guide.md#cli-spinetesting)         | temp environments, fake clock, recording `fetch` (unstable)       |
 
 ## Examples

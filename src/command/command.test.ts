@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CliError, createErrorMap } from '../errors/index.js';
 import { createMessages } from '../i18n/index.js';
-import { commands, namespace, OUTPUT, run, type Ctx } from '../../test/support/command-kit.js';
+import { commands, namespace, OUTPUT, outcome, run, type Ctx } from '../../test/support/command-kit.js';
+import { displayWidth } from '../output/index.js';
 import {
   CommandDefinitionError,
   createRegistry,
   defineCommand,
+  defineGroup,
   fromJsonSchema,
   localSource,
   resolveGlobals,
@@ -286,7 +288,7 @@ describe('help', () => {
 
   it('writes help to the configured stream', async () => {
     const stderr = await run(['--help'], { output: { ...OUTPUT, helpStream: 'stderr' } });
-    expect([stderr.out, stderr.err.startsWith('Acme CLI 1.2.3')]).toEqual(['', true]);
+    expect([stderr.out, stderr.err.startsWith('acme <command> [options]\n\nAcme CLI 1.2.3')]).toEqual(['', true]);
     expect((await run(['--help'])).err).toBe('');
   });
 
@@ -304,9 +306,13 @@ describe('help', () => {
         commandLines: (command) => (command.path[0] === 'status' ? ['extra line'] : []),
       },
     });
-    expect(result.out.startsWith('HEAD\n')).toBe(true);
-    expect(result.out).toContain('extra line');
+    expect(result.out.startsWith('acme <command> [options]\n\nHEAD\n')).toBe(true);
     expect(result.out.trimEnd().endsWith('FOOT')).toBe(true);
+    const page = await run(['status', '-h'], {
+      help: { commandLines: (command) => [`meta for ${command.path.join(' ')}`] },
+    });
+    expect(page.out).toContain('\nmeta for status\n');
+    expect(page.out).not.toContain('Aliases:');
   });
 
   it('prints the version as text or json', async () => {
@@ -639,5 +645,180 @@ describe('runCli: round-3 edge cases', () => {
       },
     });
     expect(calls).toBe(1);
+  });
+});
+
+describe('help layout', () => {
+  const groups = [defineGroup({ path: ['doc'], summary: 'Documents: list, show and remove', aliases: [['d']] })];
+  const lines = (out: string): readonly string[] => out.split('\n');
+
+  it('lists only top-level items, sorted, with group summaries and aliases', async () => {
+    const root = await run([], { groups });
+    expect(lines(root.out)).toContain('  acme doc, d  Documents: list, show and remove');
+    expect(lines(root.out)).toContain('  acme status  Show status');
+    expect(root.out).not.toContain('doc list');
+    const order = lines(root.out).filter((line) => line.startsWith('  acme '));
+    expect(order.map((line) => line.trim().split(/\s+/)[1])).toEqual(['doc,', 'status']);
+  });
+
+  it('falls back to the names inside a group that has no description', async () => {
+    expect((await run([])).out).toContain('  acme doc     list, show, remove, download, import');
+  });
+
+  it('prints a group page by its alias, with positionals and the group description', async () => {
+    const page = await run(['d'], { groups });
+    expect(page.out.startsWith('acme doc\n\nDocuments: list, show and remove\n\nAliases: acme d\n\nCommands\n')).toBe(
+      true,
+    );
+    expect(page.out).toContain('  acme doc show <id>');
+    expect(page.out).not.toContain('--yes');
+    expect(page.out).toBe((await run(['doc'], { groups })).out);
+  });
+
+  it('runs commands through a group alias, and derives the alias when no group is defined', async () => {
+    expect(input(await run(['d', 'show', 'x', '-o', 'json'], { groups }))).toEqual({ id: 'x' });
+    const aliased = defineCommand<Ctx>({
+      path: ['doc', 'list'],
+      aliases: [['dd', 'list']],
+      summary: 'List',
+      args: fromJsonSchema({ type: 'object', properties: {} }),
+      mcp: false,
+      execute: async () => outcome(null),
+    });
+    const page = await run(['dd'], { sourceList: [localSource<Ctx>([aliased])] });
+    expect(page.out.startsWith('acme doc\n\nAliases: acme dd\n\nCommands\n  acme doc list  List\n')).toBe(true);
+  });
+
+  it('shows the type, default, choices and required notes at the right edge', async () => {
+    const page = await run(['doc', 'list', '-h']);
+    const flagLines = lines(page.out).filter((line) => line.includes('--'));
+    expect(flagLines.every((line) => [...line].length <= 80)).toBe(true);
+    expect(page.out).toContain('--limit');
+    expect(page.out).toMatch(/--org\s+Organization\s+\[string\] \[required\]\n/);
+    expect(page.out).toMatch(/--limit\s+Page size\s+\[integer\] \[default 10\]\n/);
+    expect(page.out).toMatch(/--kind\s+Kind\s+\[string\] \[choices a, b\]\n/);
+    expect(page.out).toMatch(/--verbose\s+More detail\s+\[boolean\]\n/);
+    expect(page.out).toMatch(/--tag\s+Tag filter\s+\[array\]\n/);
+  });
+
+  it('wraps long descriptions under the description column, notes on the last line', async () => {
+    const long = defineCommand<Ctx>({
+      path: ['wide'],
+      summary: 'Wide',
+      args: fromJsonSchema({
+        type: 'object',
+        properties: {
+          note: {
+            type: 'string',
+            description: 'A very long description that has to wrap because it does not fit on one line of the page',
+          },
+          zh: {
+            type: 'string',
+            description: '階段篩選，可用於縮小查詢範圍並且只列出符合條件的項目，說明很長的時候會依終端機寬度自動換行',
+          },
+        },
+      }),
+      mcp: false,
+      execute: async () => outcome(null),
+    });
+    const page = await run(['wide', '-h'], { sourceList: [localSource<Ctx>([long])] });
+    const text = lines(page.out);
+    expect(text.every((line) => displayWidth(line) <= 80)).toBe(true);
+    const note = text.findIndex((line) => line.includes('--note'));
+    expect(text[note + 1]?.startsWith('          ')).toBe(true);
+    expect(text.slice(note, note + 3).join('\n')).toMatch(/\[string\]$/m);
+    const zh = text.findIndex((line) => line.includes('--zh'));
+    expect(text[zh + 1]).toMatch(/^ {2}\S*\s+\S/);
+    expect(text.slice(zh, zh + 4).every((line) => displayWidth(line) <= 80)).toBe(true);
+  });
+
+  it('follows the width option and never goes past 100', async () => {
+    const narrow = await run(['doc', 'list', '-h'], { help: { width: 60 } });
+    expect(lines(narrow.out).every((line) => displayWidth(line) <= 60)).toBe(true);
+    const wide = await run(['doc', 'list', '-h'], { help: { width: 300 } });
+    expect(Math.max(...lines(wide.out).map((line) => displayWidth(line)))).toBe(100);
+  });
+
+  it('prints examples and falls back to the summary for the description', async () => {
+    const example = defineCommand<Ctx>({
+      path: ['ex'],
+      summary: 'Only a summary',
+      examples: ['acme ex --a', { command: 'acme ex --b', description: 'With b' }],
+      args: fromJsonSchema({ type: 'object', properties: {} }),
+      mcp: false,
+      execute: async () => outcome(null),
+    });
+    const page = await run(['ex', '-h'], { sourceList: [localSource<Ctx>([example])] });
+    expect(page.out).toBe(
+      [
+        'acme ex',
+        '',
+        'Only a summary',
+        '',
+        'Global options',
+        '  -o, --output   Output format: table, json             [string] [default table]',
+        '  -h, --help     Show help                                             [boolean]',
+        '  -v, --version  Show the version                                      [boolean]',
+        '',
+        'Examples',
+        '  $ acme ex --a',
+        '  $ acme ex --b',
+        '    With b',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('shows a tool flag with its default and choices', async () => {
+    const page = await run([], {
+      globalFlags: [
+        { name: 'env', type: 'string', description: 'Environment', defaultValue: 'dev', choices: ['dev', 'prod'] },
+      ],
+    });
+    expect(page.out).toMatch(/--env\s+Environment\s+\[string\] \[default dev\] \[choices dev, prod\]\n/);
+  });
+
+  it('checks group definitions', () => {
+    expect(() => defineGroup({ path: [], summary: 'x' })).toThrow(CommandDefinitionError);
+    expect(() => defineGroup({ path: ['a'], summary: 'x', aliases: [['b c']] })).toThrow(CommandDefinitionError);
+  });
+});
+
+describe('update reminders', () => {
+  const notifier = (notice: string | null): { pendingNotice: () => string | null; calls: number[] } => {
+    const calls: number[] = [];
+    return { calls, pendingNotice: () => (calls.push(1), notice) };
+  };
+
+  it('writes the reminder to stderr after a command, never to stdout', async () => {
+    const source = notifier('kusa 2.0.0 is available');
+    const ok = await run(['status', '-o', 'json'], { notifier: source });
+    expect(ok.err).toBe('needs confirmation\nkusa 2.0.0 is available\n');
+    expect(ok.out).not.toContain('kusa 2.0.0');
+    const failed = await run(['doc', 'show', '-o', 'json'], { notifier: notifier('NOTICE') });
+    expect(failed.code).toBe(2);
+    expect(failed.err.endsWith('NOTICE\n')).toBe(true);
+    expect(failed.out).toBe('');
+  });
+
+  it('stays quiet for help, version and unknown commands, and when nothing is pending', async () => {
+    const source = notifier('NOTICE');
+    await run([], { notifier: source });
+    await run(['doc', '-h'], { notifier: source });
+    await run(['--version'], { notifier: source });
+    await run(['nope'], { notifier: source });
+    expect(source.calls).toEqual([]);
+    expect((await run(['status'], { notifier: notifier(null) })).err).toBe('needs confirmation\n');
+  });
+
+  it('never changes the exit code, even when the notifier throws', async () => {
+    const result = await run(['status', '-o', 'json'], {
+      notifier: {
+        pendingNotice: () => {
+          throw new Error('boom');
+        },
+      },
+    });
+    expect([result.code, result.err]).toEqual([3, 'needs confirmation\n']);
   });
 });

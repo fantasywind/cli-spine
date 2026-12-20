@@ -1,6 +1,6 @@
 import { CliError, isCliError, redactText, usageError } from '../errors/index.js';
 import { createTranslator, type Translator } from '../i18n/index.js';
-import { createOutput, type Output, type OutputFormat, type OutputSpec } from '../output/index.js';
+import { createOutput, type Output, type OutputFormat, type OutputSpec, type Stream } from '../output/index.js';
 import { isCommandDefinitionError } from './errors.js';
 import { envGlobals, resolveGlobals, type BuiltinFlag, type GlobalFlag } from './globals.js';
 import { renderCommandHelp, renderGroupHelp, renderRootHelp, type HelpEnv } from './help.js';
@@ -13,9 +13,10 @@ import {
   scanSlots,
   type RestToken,
 } from './parse.js';
+import { withGroupAliases } from './define.js';
 import { invokeCommand } from './pipeline.js';
 import { createRegistry, type RegistryEntry } from './registry.js';
-import type { CommandInput, CommandSource, LoadContext, RunCliOptions } from './types.js';
+import type { CommandInput, CommandSource, LoadContext, NoticeSource, RunCliOptions } from './types.js';
 
 /** Built-in flags that do not belong where only help is printed. */
 const HELP_EXCLUDED: readonly BuiltinFlag[] = ['yes', 'version'];
@@ -34,7 +35,23 @@ const leadingWords = (rest: readonly RestToken[]): readonly RestToken[] => {
   return words;
 };
 
+/** Columns of the stream help goes to, when it is a terminal. */
+const helpColumns = (stream: 'stdout' | 'stderr'): number | undefined => {
+  const target = stream === 'stderr' ? process.stderr : process.stdout;
+  return target.isTTY === true ? target.columns : undefined;
+};
+
 const isFormat = (value: unknown): value is OutputFormat => value === 'table' || value === 'json';
+
+/** An update reminder goes to stderr only, and nothing it does can change the exit code. */
+const showNotice = (notifier: NoticeSource | undefined, stderr: Stream): void => {
+  try {
+    const notice = notifier?.pendingNotice();
+    if (notice !== undefined && notice !== null && notice !== '') stderr.write(`${notice}\n`);
+  } catch {
+    // A reminder is a courtesy; it never fails the command.
+  }
+};
 
 /**
  * Run a CLI: find the command, parse, run it through middleware, validate,
@@ -62,6 +79,7 @@ export const runCli = async <Ctx, Env = undefined>(
     : [options.sources as CommandSource<Ctx, Env>];
   let known: Readonly<Record<string, unknown>> = {};
   let format: OutputFormat | undefined;
+  let commandRan = false;
 
   try {
     const globals: readonly GlobalFlag[] = resolveGlobals(options.globalFlags ?? [], t);
@@ -129,19 +147,28 @@ export const runCli = async <Ctx, Env = undefined>(
     };
     const entries: readonly RegistryEntry<Ctx>[] = (
       await Promise.all(sources.map((source) => source.load(load).then((list) => ({ source, list }))))
-    ).flatMap(({ source, list }) => list.map((command) => ({ command, origin: source.kind, sourceId: source.id })));
+    ).flatMap(({ source, list }) =>
+      withGroupAliases(list, options.groups ?? []).map((command) => ({
+        command,
+        origin: source.kind,
+        sourceId: source.id,
+      })),
+    );
     const registry = createRegistry(entries, {
       globals,
       ...(options.reservedWords === undefined ? {} : { reservedWords: options.reservedWords }),
       onWarning: warn,
     });
-    const helpEnv: HelpEnv<Ctx> = {
+    const helpEnv = (): HelpEnv<Ctx> => ({
       namespace,
       version: options.version,
       translator: t,
       globals,
       options: options.help,
-    };
+      groups: options.groups,
+      columns: helpColumns(specFor(known).helpStream),
+      defaultOutput: specFor(known).defaultFormat,
+    });
     const visible = registry.commands.filter((command) => command.hidden !== true);
 
     const direct = registry.match(words.map((word) => word.token));
@@ -157,13 +184,13 @@ export const runCli = async <Ctx, Env = undefined>(
       const pathIndexes = new Set(words.map((word) => word.index));
       if (names.length === 0) {
         rejectLeftovers(pathIndexes, lenient.builtin.help, HELP_EXCLUDED);
-        out.help(renderRootHelp(helpEnv, visible));
+        out.help(renderRootHelp(helpEnv(), visible));
         return 0;
       }
       const children = registry.children(names);
       if (children.length > 0) {
         rejectLeftovers(pathIndexes, lenient.builtin.help, HELP_EXCLUDED);
-        out.help(renderGroupHelp(helpEnv, names, children));
+        out.help(renderGroupHelp(helpEnv(), names, children));
         return 0;
       }
       const didYouMean =
@@ -198,7 +225,7 @@ export const runCli = async <Ctx, Env = undefined>(
       if (!early.builtin.help) {
         rejectLeftovers(new Set([...used, ...(words[0] === undefined ? [] : [words[0].index])]), false, HELP_EXCLUDED);
       }
-      outputFor(known, defaultFormat()).help(renderCommandHelp(helpEnv, match.command));
+      outputFor(known, defaultFormat()).help(renderCommandHelp(helpEnv(), match.command));
       return 0;
     }
     const parseOptions = {
@@ -227,6 +254,7 @@ export const runCli = async <Ctx, Env = undefined>(
     const out = outputFor(allGlobals, format);
     const command = match.command;
 
+    commandRan = true;
     const ctx = await options.createContext(allGlobals, parsed.input, command);
     const label = `${namespace.name} ${command.path.join(' ')}`;
     const confirmFirst = async (input: CommandInput): Promise<void> => {
@@ -259,5 +287,7 @@ export const runCli = async <Ctx, Env = undefined>(
       io.stderr.write(`${redactText(error.stack)}\n`);
     }
     return outputFor(known, format ?? specFor(known).defaultFormat).error(error, options.errorMap);
+  } finally {
+    if (commandRan) showNotice(options.notifier, io.stderr);
   }
 };

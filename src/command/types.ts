@@ -85,11 +85,23 @@ export interface CommandOutcome {
   readonly exitCode?: number;
 }
 
+/** A usage example shown on the command's help page. */
+export interface CommandExample {
+  /** The line as typed, including the CLI name. */
+  readonly command: string;
+  /** One line saying what the example does. */
+  readonly description?: string;
+}
+
 export interface CommandDefinition<Ctx> {
   readonly path: readonly string[];
   readonly aliases?: readonly (readonly string[])[];
+  /** Short text: one line in the command lists. */
   readonly summary: string;
+  /** Full text for the command's own help page (the summary when absent). MCP appends it to the summary. */
   readonly description?: string;
+  /** Shown under "Examples" on the command's help page. */
+  readonly examples?: readonly (string | CommandExample)[];
   readonly args: ArgSpec;
   readonly positionals: readonly string[];
   /** Replaces the default flag parser, e.g. to read `--input` or stdin. Receives the tokens left after global flags. */
@@ -150,11 +162,29 @@ export interface CommandSource<Ctx, Env = undefined> {
   load(ctx: LoadContext<Env>): Promise<readonly CommandDefinition<Ctx>[]>;
 }
 
+/**
+ * A command group: the words that several commands share at the start of
+ * their path (`opportunities` for `opportunities get`). Only help reads it.
+ */
+export interface CommandGroup {
+  readonly path: readonly string[];
+  /** One line in the parent's command list. */
+  readonly summary: string;
+  /** Full text for the group's help page (the summary when absent). */
+  readonly description?: string;
+  /** Other paths that reach the group, e.g. `[['opp']]` for `opportunities`. */
+  readonly aliases?: readonly (readonly string[])[];
+}
+
 export interface GlobalFlagSpec {
   readonly name: string;
   readonly short?: string;
   readonly type: 'string' | 'boolean';
   readonly description: string;
+  /** Shown in help as `[default x]`; the tool applies it, the core does not. */
+  readonly defaultValue?: string | boolean;
+  /** Shown in help as `[choices a, b]`; not checked by the core. */
+  readonly choices?: readonly string[];
   /** Full name of an environment variable that supplies the value when the flag is absent (blank counts as unset). */
   readonly env?: string;
 }
@@ -168,11 +198,20 @@ export interface CliIo {
 }
 
 export interface HelpOptions<Ctx> {
-  /** Replaces the first line of the root help. */
+  /** The line under the usage line of the root help (default: the display name and version). */
   readonly header?: string;
-  /** Extra lines printed under a command in the root and group listings. */
+  /** Extra lines (aliases, risk, MCP) under the description on a command's help page. Replaces the built-in alias line. */
   readonly commandLines?: (command: CommandDefinition<Ctx>) => readonly string[];
+  /** Last lines of every help page (the root and group pages default to a hint about `--help`). */
   readonly footer?: string;
+  /** Page width in columns; default is the terminal's (80 when not a terminal), at most 100. */
+  readonly width?: number;
+}
+
+/** Where an update reminder comes from: `createUpdateNotifier` in `cli-spine/update` fits. */
+export interface NoticeSource {
+  /** The reminder to show now, recorded as shown; null when there is none. `requireTty: false` skips the stderr terminal check (MCP). */
+  pendingNotice(options?: { readonly requireTty?: boolean }): string | null;
 }
 
 export interface RunCliOptions<Ctx, Env = undefined> {
@@ -202,6 +241,10 @@ export interface RunCliOptions<Ctx, Env = undefined> {
   readonly processEnv?: ProcessEnv;
   readonly middleware?: readonly Middleware<Ctx>[];
   readonly help?: HelpOptions<Ctx>;
+  /** Command groups for the help pages; a group not listed gets no description. */
+  readonly groups?: readonly CommandGroup[];
+  /** After a command ran (even when it failed), a pending reminder is written to stderr, never stdout. */
+  readonly notifier?: NoticeSource;
   readonly versionOutput?: 'text' | 'json';
   /** First path words handed straight to `fallback`; commands may not use them. */
   readonly reservedWords?: readonly string[];

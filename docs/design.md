@@ -62,9 +62,10 @@ core 不主動發網路請求，唯一例外是 `AuthProvider` 實作（含內�
 | `auth/`        | PKCE、確認碼、`listenLoopback`、`runLoopbackLogin`、`logout`、`AuthProvider` |
 | `auth/oauth2/` | 標準 OAuth 2.x provider                                                      |
 | `mcp/`         | `createMcpServer`、`startMcpStdio`（peer：`@modelcontextprotocol/sdk` v1）   |
+| `update/`      | `createUpdateNotifier`（版本過舊提醒）、semver 比較                          |
 | `testing/`     | 暫存環境、假時鐘、記錄用 fetch（unstable）                                   |
 
-`exports`：`.`（errors、i18n、namespace、fs、output、retry）、`./lock`、`./storage`、`./credentials`、`./config`、`./command`、`./zod`、`./auth`、`./auth/oauth2`、`./mcp`、`./testing`，各有 `import`／`require`／`types`。主入口不得 import 任何 peer。
+`exports`：`.`（errors、i18n、namespace、fs、output、retry）、`./lock`、`./storage`、`./credentials`、`./config`、`./command`、`./zod`、`./auth`、`./auth/oauth2`、`./mcp`、`./update`、`./testing`，各有 `import`／`require`／`types`。主入口不得 import 任何 peer。
 
 元件可分別取用：工具可以只用 lock、credentials、output，不用 `runCli`。
 

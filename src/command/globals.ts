@@ -13,6 +13,8 @@ export interface GlobalFlag {
   readonly type: 'string' | 'boolean';
   readonly description: string;
   readonly env?: string;
+  readonly defaultValue?: string | boolean;
+  readonly choices?: readonly string[];
   readonly builtin: BuiltinFlag | null;
   /** Key under which the value is reported to the tool. */
   readonly key: string;
@@ -71,6 +73,8 @@ export const resolveGlobals = (tool: readonly GlobalFlagSpec[], translator: Tran
       key: camelCase(spec.name),
       ...(spec.short === undefined ? {} : { short: spec.short }),
       ...(spec.env === undefined ? {} : { env: spec.env }),
+      ...(spec.defaultValue === undefined ? {} : { defaultValue: spec.defaultValue }),
+      ...(spec.choices === undefined ? {} : { choices: spec.choices }),
     };
   });
   const all = [...builtins, ...own];

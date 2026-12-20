@@ -6,7 +6,7 @@ How to use each entry point of `cli-spine`. The [README](../README.md) has the o
 - [`cli-spine`](#cli-spine) · [`cli-spine/lock`](#cli-spinelock) · [`cli-spine/storage`](#cli-spinestorage) · [`cli-spine/credentials`](#cli-spinecredentials) · [`cli-spine/config`](#cli-spineconfig)
 - [`cli-spine/command`](#cli-spinecommand) · [`cli-spine/zod`](#cli-spinezod)
 - [`cli-spine/auth`](#cli-spineauth) · [`cli-spine/auth/oauth2`](#cli-spineauthoauth2)
-- [`cli-spine/mcp`](#cli-spinemcp) · [`cli-spine/testing`](#cli-spinetesting)
+- [`cli-spine/mcp`](#cli-spinemcp) · [`cli-spine/update`](#cli-spineupdate) · [`cli-spine/testing`](#cli-spinetesting)
 
 ## Conventions
 
@@ -491,8 +491,9 @@ Define a command once and run it from the shell or serve it over [MCP](#cli-spin
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `path`          | Required. Words of letters, digits, `-` or `_` (`['note', 'delete']`).                                                                                                |
 | `aliases`       | Other paths for the same command.                                                                                                                                     |
-| `summary`       | Required. One line for help and for the MCP description.                                                                                                              |
-| `description`   | Longer text for help and MCP, after the summary.                                                                                                                      |
+| `summary`       | Required. The short text: one line in the command lists, and the start of the MCP description.                                                                        |
+| `description`   | The full text of the command's own help page (the summary when absent); MCP shows it after the summary.                                                               |
+| `examples`      | Lines (`string` or `{ command, description? }`) shown under "Examples" on the command's help page. Write them as typed, including the CLI name.                       |
 | `args`          | Required. An `ArgSpec`: `fromJsonSchema(schema)` or [`fromZod(schema)`](#cli-spinezod), or your own.                                                                  |
 | `positionals`   | `[]`. Field keys bound to bare words in order. A trailing `string[]` field takes the rest.                                                                            |
 | `parseInput`    | Replaces the default flag parser (to read stdin or `--input`, say). It receives the tokens left after the global flags.                                               |
@@ -568,28 +569,55 @@ export const catalogue = cachedListSource<undefined, Item, Meta, undefined>({
 
 Resolves to the exit code. It does not call `process.exit`.
 
-| Option            | Default             | Meaning                                                                                                                                                                                                                                                                          |
-| ----------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `namespace`       | required            | From `defineNamespace`.                                                                                                                                                                                                                                                          |
-| `version`         | required            | Printed by `--version`.                                                                                                                                                                                                                                                          |
-| `sources`         | required            | One source or an array.                                                                                                                                                                                                                                                          |
-| `globalFlags`     | none                | Your own global flags: `{ name, short?, type: 'string' \| 'boolean', description, env? }`. `env` is the full name of an environment variable that supplies the value when the flag is absent (blank counts as unset; a boolean accepts `1`, `true`, `yes`, `on`). The flag wins. |
-| `loadContext`     | none                | `(globals) => Env`. A light context for loading sources; must not read credentials.                                                                                                                                                                                              |
-| `createContext`   | required            | `(globals, input, command) => Ctx`. The context passed to `execute`. Global flag keys are camelCase (`--api-url` → `apiUrl`).                                                                                                                                                    |
-| `io`              | required            | `{ stdout, stderr, confirm?, readStdin? }`. `confirm(question)` asks yes/no; leave it out when nobody can be asked.                                                                                                                                                              |
-| `output`          | required            | An `OutputSpec`, or `(globals) => OutputSpec` so a flag such as `--pretty` can change it.                                                                                                                                                                                        |
-| `errorMap`        | required            | From `createErrorMap`.                                                                                                                                                                                                                                                           |
-| `messages`        | required            | From `createMessages`.                                                                                                                                                                                                                                                           |
-| `processEnv`      | `process.env`       | Environment to read.                                                                                                                                                                                                                                                             |
-| `middleware`      | none                | `(call, next) => Promise<CommandOutcome>`. `call` is `{ command, input, ctx, channel: 'cli' \| 'mcp' }`. Call `next(newInput?)`; it may fill in fields or answer without calling `next`.                                                                                         |
-| `help`            | none                | `{ header?, commandLines?, footer? }`.                                                                                                                                                                                                                                           |
-| `versionOutput`   | `'text'`            | `'json'` prints `{"name","version"}`.                                                                                                                                                                                                                                            |
-| `reservedWords`   | none                | First path words handed straight to `fallback`; commands may not start with them.                                                                                                                                                                                                |
-| `fallback`        | none                | `(rawArgv) => Promise<number \| null>`. Gets the raw argv for a reserved word or when no command matches; return `null` to let the core report it. Called at most once per run.                                                                                                  |
-| `suggest`         | `true`              | Suggest close command names for an unknown one.                                                                                                                                                                                                                                  |
-| `onSourceWarning` | line on `io.stderr` | Told when a remote command is skipped or replaced.                                                                                                                                                                                                                               |
+| Option            | Default             | Meaning                                                                                                                                                                                                                                                                                                                                                      |
+| ----------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `namespace`       | required            | From `defineNamespace`.                                                                                                                                                                                                                                                                                                                                      |
+| `version`         | required            | Printed by `--version`.                                                                                                                                                                                                                                                                                                                                      |
+| `sources`         | required            | One source or an array.                                                                                                                                                                                                                                                                                                                                      |
+| `globalFlags`     | none                | Your own global flags: `{ name, short?, type: 'string' \| 'boolean', description, env?, defaultValue?, choices? }` (`defaultValue` and `choices` only appear in help). `env` is the full name of an environment variable that supplies the value when the flag is absent (blank counts as unset; a boolean accepts `1`, `true`, `yes`, `on`). The flag wins. |
+| `loadContext`     | none                | `(globals) => Env`. A light context for loading sources; must not read credentials.                                                                                                                                                                                                                                                                          |
+| `createContext`   | required            | `(globals, input, command) => Ctx`. The context passed to `execute`. Global flag keys are camelCase (`--api-url` → `apiUrl`).                                                                                                                                                                                                                                |
+| `io`              | required            | `{ stdout, stderr, confirm?, readStdin? }`. `confirm(question)` asks yes/no; leave it out when nobody can be asked.                                                                                                                                                                                                                                          |
+| `output`          | required            | An `OutputSpec`, or `(globals) => OutputSpec` so a flag such as `--pretty` can change it.                                                                                                                                                                                                                                                                    |
+| `errorMap`        | required            | From `createErrorMap`.                                                                                                                                                                                                                                                                                                                                       |
+| `messages`        | required            | From `createMessages`.                                                                                                                                                                                                                                                                                                                                       |
+| `processEnv`      | `process.env`       | Environment to read.                                                                                                                                                                                                                                                                                                                                         |
+| `middleware`      | none                | `(call, next) => Promise<CommandOutcome>`. `call` is `{ command, input, ctx, channel: 'cli' \| 'mcp' }`. Call `next(newInput?)`; it may fill in fields or answer without calling `next`.                                                                                                                                                                     |
+| `help`            | none                | `{ header?, commandLines?, footer?, width? }`; see [Help](#help).                                                                                                                                                                                                                                                                                            |
+| `groups`          | none                | `CommandGroup[]` from `defineGroup`; see [Help](#help).                                                                                                                                                                                                                                                                                                      |
+| `notifier`        | none                | An update reminder source (`createUpdateNotifier` from [`cli-spine/update`](#cli-spineupdate)). After a command ran, even when it failed, a pending reminder is written to stderr, never stdout. Nothing it does can change the exit code. Help, version and unknown commands do not trigger it.                                                             |
+| `versionOutput`   | `'text'`            | `'json'` prints `{"name","version"}`.                                                                                                                                                                                                                                                                                                                        |
+| `reservedWords`   | none                | First path words handed straight to `fallback`; commands may not start with them.                                                                                                                                                                                                                                                                            |
+| `fallback`        | none                | `(rawArgv) => Promise<number \| null>`. Gets the raw argv for a reserved word or when no command matches; return `null` to let the core report it. Called at most once per run.                                                                                                                                                                              |
+| `suggest`         | `true`              | Suggest close command names for an unknown one.                                                                                                                                                                                                                                                                                                              |
+| `onSourceWarning` | line on `io.stderr` | Told when a remote command is skipped or replaced.                                                                                                                                                                                                                                                                                                           |
 
 **Flags.** Built in: `--output`/`-o <table|json>` (`--format` is always a synonym), `--help`/`-h`, `--version`/`-v`, and `--yes` (only for destructive commands). Your `globalFlags` may not reuse these names or each other. A command's own flag that clashes with an active global flag is a definition error unless the command lists the global in `shadowGlobals`. Command flags are `--flag value`, `--flag=value`, `-s value`, booleans as `--flag`, `--no-flag` or `--flag=false`, repeated `--flag` for `string[]`, and everything after `--` as positional words. `<command> --help` prints help without checking the rest of the line, so `--help` can be added to a half-typed command. `help [command]` checks the line strictly: extra words or flags are `USAGE`.
+
+**Help.** Three levels, in the style of `cf`: the root lists the top-level words (a group or a single command), sorted, one line each; `<group> --help` lists the group's commands with their positionals; `<command> --help` shows the usage line, the description, your `commandLines`, the arguments and options, the global options and the examples. Options sit in aligned columns with notes at the right edge: `[string]`, `[number]`, `[integer]`, `[boolean]`, `[array]`, `[json]`, `[required]`, `[default x]` and `[choices a, b]`. Text wraps to the terminal width (80 when the output is not a terminal, at most 100; CJK characters count two columns).
+
+```
+kusa <command> [options]
+
+KusaERP CLI
+
+Commands
+  kusa approvals, sign      Approvals: pending, approve, return
+  kusa opportunities, opp   Opportunities: list, create, advance, win
+  kusa whoami               Signed-in member and companies
+
+Global options
+  -o, --output   Output format: table, json             [string] [default table]
+  -h, --help     Show help                                             [boolean]
+  -v, --version  Show the version                                      [boolean]
+
+Docs: https://example.com/kusa
+```
+
+- `defineGroup({ path, summary, description?, aliases? })` describes a group and is passed as `groups`. `summary` is the line in the parent's list, `description` the text on the group's page. A group that is not defined gets the names of its commands as its line and no description. Group `aliases` apply to every command below the group, for help and for running: `aliases: [['opp']]` makes `kusa opp get` work like `kusa opportunities get`. Aliases that differ from a command's path in one word are also listed beside the name.
+- `help.header` is the line under the usage line of the root page (default: display name and version). `help.footer` ends every page; the root and group pages default to a hint about `--help`.
+- `help.commandLines(command)` returns lines printed under the description on a command's page: aliases, risk, MCP availability. When it is given, it replaces the built-in `Aliases:` line.
+- `--yes` is listed only on the pages of destructive commands.
 
 **Order of work** (the same for the shell and for MCP): the command parser converts types only; then middleware (which may supply required fields); then `args.validate` (required fields, types, enums; failures are `USAGE` with `details.issues`); then, on the shell, the confirmation; then `execute` with the validated value.
 
@@ -892,10 +920,13 @@ export const get = async (profile: string, url: string): Promise<Response> => {
 | `middleware`      | none                                       | The same middleware as `runCli`; `call.channel` is `'mcp'`.                                                                               |
 | `toolName`        | `<name>_<path words>`, `-` → `_`           | `(command) => string`. `['note','list']` in `demo` is `demo_note_list`; `defaultToolName(namespace, command)` is exported to build on it. |
 | `toolDescription` | summary, then a blank line and description | `(command) => string`.                                                                                                                    |
+| `notifier`        | none                                       | An update reminder source. When it has a notice, it is appended as the last text of the tool result (errors too); see below.              |
 
 It resolves to the SDK's low-level `Server`. Each tool's input schema is the command's `args.jsonSchema()`, and its annotations carry the four hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) and a title.
 
 A call runs the same way as on the command line: middleware, then `args.validate`, then `execute`. The result's `content` holds the `summary` (if any), the `notes`, and the data as JSON text; `structuredContent` is the data (a value that is not a plain object is wrapped as `{ result }`). An error is a result with `isError: true`, `content` of `<code>: <message>` and `structuredContent.error = { code, message, details }`, with the error map's `publicCode` applied and secrets redacted. A call to an unknown tool is a protocol-level `InvalidParams` error. Top-level argument keys that would reach the prototype chain (`__proto__`, `constructor`, `prototype`) are dropped.
+
+**Update reminder.** stderr is not an option in MCP mode, so `runCli` and the server treat the reminder differently. Pass the same notifier as `notifier`: after a tool call, `pendingNotice({ requireTty: false })` is asked and, when it returns text, that text is added as the last `content` item. The notifier allows one reminder per interval, so a long-running server shows it once. `<PREFIX>_NO_UPDATE_CHECK` and `CI` still turn it off.
 
 ### `startMcpStdio(server, { stdin?, stdout?, messages? })`
 
@@ -974,6 +1005,45 @@ interface CommandSource<Ctx, Env = undefined> {
 ```
 
 A `local` source's clashes and rule breaks throw `CommandDefinitionError`; a `remote` source's are skipped with a warning.
+
+## `cli-spine/update`
+
+A quiet reminder that a newer version of your tool exists. No dependencies, no network of its own: you say where the newest version comes from.
+
+```ts
+// examples/help-and-update.ts
+const notifier = createUpdateNotifier({ namespace, currentVersion: '0.4.0', messages });
+notifier.observe('0.5.0');
+```
+
+### `createUpdateNotifier(options)`
+
+| Option           | Default                      | Meaning                                                                                |
+| ---------------- | ---------------------------- | -------------------------------------------------------------------------------------- |
+| `namespace`      | required                     | Names the tool and its state folder; `<PREFIX>_NO_UPDATE_CHECK` comes from its prefix. |
+| `currentVersion` | required                     | The running version, semver `x.y.z`.                                                   |
+| `messages`       | English                      | From `createMessages`; the strings are `update.available` and `update.required`.       |
+| `intervalMs`     | 24 hours                     | Quiet period after a reminder; also how often `check` asks its source.                 |
+| `updateCommand`  | `<name> update`              | What the reminder tells people to run.                                                 |
+| `processEnv`     | `process.env`                | Environment to read.                                                                   |
+| `isTty`          | `process.stderr.isTTY`       | Whether stderr is a terminal.                                                          |
+| `now`            | `Date.now`                   | Clock, for tests.                                                                      |
+| `stateFile`      | `update-check.json` in state | Where the last answer and the last reminder are kept (a private file).                 |
+| `checkTimeoutMs` | 3000                         | How long `check` waits for its source.                                                 |
+
+It returns:
+
+- `observe(latest, minimum?)`: report the newest version, and optionally the oldest one still supported, from any source such as an API response header. Cheap enough to call on every response: the file is written only when something changed or the record is older than the interval. Not a version, or reminders off: ignored.
+- `check(source)`: pull style, for a CLI with nothing to observe. `source` is `() => Promise<string | { latest, minimum? } | null>`. It is asked at most once per interval, waits at most `checkTimeoutMs`, and a failure (or `null`) is remembered as an attempt so an offline machine does not retry on every command. Start it early without awaiting, or await it before the command ends; the answer is used by the next reminder.
+- `pendingNotice({ requireTty? })`: the text to show now, or `null`. Returning text records it, so the next call within the interval returns `null`. A version below `minimum` gets `update.required`, otherwise `update.available` when `latest` is higher than `currentVersion`.
+
+**Off when:** `<PREFIX>_NO_UPDATE_CHECK` is `1` or `true`; a `CI` variable exists (even empty); stderr is not a terminal (`pendingNotice({ requireTty: false })`, which the MCP server uses, skips this one). A state file that is missing, corrupt or the wrong shape reads as empty, and a file that cannot be written is ignored: nothing here throws, so a reminder never fails a command.
+
+**Wiring.** Pass the notifier as `notifier` to `runCli` (stderr after the command) and to `createMcpServer` (appended to a tool result), and call `observe` where you see the server's answer.
+
+### Versions
+
+`parseVersion(text)` returns `{ major, minor, patch, prerelease }` or `null` (a leading `v` and `+build` are accepted). `compareVersions(a, b)` is semver precedence (`-1`, `0`, `1`; throws `TypeError` for a non-version). `isUpgrade(latest, current)` is what the notifier uses: a higher version, but a prerelease is never offered to someone on a release.
 
 ## `cli-spine/testing`
 

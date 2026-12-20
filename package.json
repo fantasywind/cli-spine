@@ -1,6 +1,6 @@
 {
   "name": "cli-spine",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Shared core for TypeScript CLIs: atomic private files, cross-process locks, credential refresh, command registry, help, tables, MCP stdio and loopback OAuth login.",
   "license": "MIT",
   "author": "fantasywind",
@@ -135,6 +135,16 @@
         "default": "./dist/cjs/mcp/index.js"
       }
     },
+    "./update": {
+      "import": {
+        "types": "./dist/esm/update/index.d.ts",
+        "default": "./dist/esm/update/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/update/index.d.ts",
+        "default": "./dist/cjs/update/index.js"
+      }
+    },
     "./testing": {
       "import": {
         "types": "./dist/esm/testing/index.d.ts",
@@ -175,6 +185,9 @@
       ],
       "mcp": [
         "./dist/cjs/mcp/index.d.ts"
+      ],
+      "update": [
+        "./dist/cjs/update/index.d.ts"
       ],
       "testing": [
         "./dist/cjs/testing/index.d.ts"

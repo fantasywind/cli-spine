@@ -1,6 +1,6 @@
 import { CommandDefinitionError } from './errors.js';
 import { fieldProblem, pathProblem } from './rules.js';
-import type { CommandDefinition, CommandSpec } from './types.js';
+import type { CommandDefinition, CommandGroup, CommandSpec } from './types.js';
 
 const checkPath = (path: readonly string[], what: string): void => {
   const problem = pathProblem(path, what);
@@ -39,3 +39,35 @@ export const defineCommand = <Ctx>(spec: CommandSpec<Ctx>): CommandDefinition<Ct
     },
   };
 };
+
+/** Check a group's paths; throws {@link CommandDefinitionError} on a mistake. */
+export const defineGroup = (spec: CommandGroup): CommandGroup => {
+  const label = spec.path.join(' ');
+  checkPath(spec.path, 'Group path');
+  (spec.aliases ?? []).forEach((alias) => checkPath(alias, `Alias of group "${label}"`));
+  return spec;
+};
+
+const startsWith = (path: readonly string[], prefix: readonly string[]): boolean =>
+  prefix.every((word, index) => path[index] === word);
+
+/**
+ * Give every command below a group the group's alias paths, so a group alias
+ * (`opp` for `opportunities`) routes the same as the full words. Aliases a
+ * command already has are not repeated.
+ */
+export const withGroupAliases = <Ctx>(
+  commands: readonly CommandDefinition<Ctx>[],
+  groups: readonly CommandGroup[],
+): readonly CommandDefinition<Ctx>[] =>
+  commands.map((command) => {
+    const known = new Set([command.path, ...(command.aliases ?? [])].map((path) => path.join(' ')));
+    const derived = groups
+      .filter((group) => startsWith(command.path, group.path))
+      .flatMap((group) => (group.aliases ?? []).map((alias) => [...alias, ...command.path.slice(group.path.length)]))
+      .filter(
+        (path, index, all) =>
+          !known.has(path.join(' ')) && all.findIndex((other) => other.join(' ') === path.join(' ')) === index,
+      );
+    return derived.length === 0 ? command : { ...command, aliases: [...(command.aliases ?? []), ...derived] };
+  });
