@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.0
+
+Help in the style of the `cf` CLI, and an update reminder. v0.1.0 programs still compile and run; the help text changes (see Changed).
+
+Added:
+
+- **`cli-spine/update`**: `createUpdateNotifier` with `observe(latest, minimum?)`, pull-style `check(source)` and `pendingNotice()`; at most one reminder per interval (default 24 hours), kept in a private state file; off with `<PREFIX>_NO_UPDATE_CHECK=1`, a `CI` variable, or when stderr is not a terminal; a corrupt or unwritable state file never interrupts a command. `parseVersion`, `compareVersions`, `isUpgrade` (semver, prerelease aware). Messages `update.available` and `update.required` in `en` and `zh-TW`.
+- **`cli-spine/command`**: `defineGroup` and the `groups` option of `runCli` (path, summary, description, aliases; a group alias also routes the commands below it); `examples` on a command; `help.width`; `defaultValue` and `choices` on a tool global flag (shown in help); the `notifier` option, which writes a pending reminder to stderr after a command ran, never to stdout; `pageWidth`, `wrapText`, `layoutRows`.
+- **`cli-spine/mcp`**: the `notifier` option appends a pending reminder to a tool result, at most once per interval.
+
+Changed:
+
+- Help output follows `cf`: a usage line first; the root lists top-level words only, sorted, with group summaries; a group page lists its commands with their positionals; a command page shows the full description, `commandLines`, arguments, options with the type, default, choices and required notes at the right edge, global options and examples; text wraps to the terminal width (80 when not a terminal, at most 100). `--yes` is listed on destructive commands only.
+- `help.header` is the line under the usage line, not the first line of the page. `help.commandLines` is printed on a command's page, no longer under each command in lists, and replaces the built-in `Aliases:` line. The root and group pages end with `help.footer`, or the `--help` hint when there is none.
+- Messages: `help.usage`, `help.aliases` and `help.groupTitle` are gone; added `help.examples`, `help.aliasesLine`, `help.choices`, `help.listSeparator` and `help.type.*`. `help.flag.output` and the zh-TW word for options changed (`選項`).
+
 ## 0.1.0
 
 First release. Published as a tarball on GitHub. Node.js 22 or later; ESM and CommonJS; no runtime dependencies. Optional peers: `zod` ^4 (`cli-spine/zod`) and `@modelcontextprotocol/sdk` >=1.29.0 <2 (`cli-spine/mcp`).
