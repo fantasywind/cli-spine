@@ -86,6 +86,8 @@ const EN = {
   'oauth.staleClient': 'The server no longer recognises this app even after registering again ({reason}).',
   'mcp.unavailable': 'The MCP server needs the optional package @modelcontextprotocol/sdk. Install it and try again.',
   'network.unreachable': 'Could not reach {url}: {reason}',
+  'update.available': '{cli} {latest} is available (you have {current}). Run {command} to update.',
+  'update.required': '{cli} {current} is no longer supported (minimum {minimum}). Run {command} to update.',
 } as const;
 
 export type MessageKey = keyof typeof EN;
@@ -170,6 +172,8 @@ const ZH_TW: Messages = {
   'oauth.staleClient': '重新註冊後伺服器仍不認得此應用程式（{reason}）',
   'mcp.unavailable': 'MCP server 需要選用套件 @modelcontextprotocol/sdk，請安裝後再試',
   'network.unreachable': '無法連線到 {url}：{reason}',
+  'update.available': '{cli} {latest} 已推出（目前 {current}），執行 {command} 更新',
+  'update.required': '{cli} {current} 已低於最低支援版本 {minimum}，請執行 {command} 更新',
 };
 
 export type Locale = 'en' | 'zh-TW';

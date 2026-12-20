@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -13,6 +16,7 @@ import {
 import { CliError, createErrorMap, isCliError } from '../errors/index.js';
 import { createMessages } from '../i18n/index.js';
 import { commands, namespace, type Ctx } from '../../test/support/command-kit.js';
+import { createUpdateNotifier } from '../update/index.js';
 import { createMcpServer, defaultToolName, type CreateMcpServerOptions } from './index.js';
 
 const base = (overrides: Partial<CreateMcpServerOptions<Ctx>> = {}): CreateMcpServerOptions<Ctx> => ({
@@ -37,6 +41,45 @@ const textOf = (result: Awaited<ReturnType<Client['callTool']>>): readonly strin
   (result.content as readonly { type: string; text: string }[]).map((item) => item.text);
 
 describe('createMcpServer over InMemoryTransport', () => {
+  it('appends the update reminder to the tool result text, once per interval', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'spine-mcp-update-'));
+    try {
+      const notifier = createUpdateNotifier({
+        namespace,
+        currentVersion: '1.0.0',
+        processEnv: {},
+        isTty: () => false,
+        stateFile: join(dir, 'update.json'),
+      });
+      notifier.observe('1.1.0');
+      const client = await connect(base({ notifier }));
+      const first = textOf(await client.callTool({ name: 'acme_status', arguments: {} }));
+      expect(first.at(-1)).toBe('acme 1.1.0 is available (you have 1.0.0). Run acme update to update.');
+      const second = textOf(await client.callTool({ name: 'acme_status', arguments: {} }));
+      expect(second.some((text) => text.includes('is available'))).toBe(false);
+      expect(second).toEqual(first.slice(0, -1));
+      await client.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('also appends it to an error result, and a failing notifier changes nothing', async () => {
+    const client = await connect(base({ notifier: { pendingNotice: () => 'NOTICE' } }));
+    const failed = await client.callTool({ name: 'acme_doc_show', arguments: {} });
+    expect([failed.isError, textOf(failed).at(-1)]).toEqual([true, 'NOTICE']);
+    const broken = await connect(
+      base({
+        notifier: {
+          pendingNotice: () => {
+            throw new Error('boom');
+          },
+        },
+      }),
+    );
+    expect(textOf(await broken.callTool({ name: 'acme_status', arguments: {} }))).not.toContain('NOTICE');
+  });
+
   it('lists only mcp commands, with schemas and annotations', async () => {
     const client = await connect(base());
     const { tools } = await client.listTools();

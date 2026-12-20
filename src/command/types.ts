@@ -208,6 +208,12 @@ export interface HelpOptions<Ctx> {
   readonly width?: number;
 }
 
+/** Where an update reminder comes from: `createUpdateNotifier` in `cli-spine/update` fits. */
+export interface NoticeSource {
+  /** The reminder to show now, recorded as shown; null when there is none. `requireTty: false` skips the stderr terminal check (MCP). */
+  pendingNotice(options?: { readonly requireTty?: boolean }): string | null;
+}
+
 export interface RunCliOptions<Ctx, Env = undefined> {
   readonly namespace: Namespace;
   readonly version: string;
@@ -237,6 +243,8 @@ export interface RunCliOptions<Ctx, Env = undefined> {
   readonly help?: HelpOptions<Ctx>;
   /** Command groups for the help pages; a group not listed gets no description. */
   readonly groups?: readonly CommandGroup[];
+  /** After a command ran (even when it failed), a pending reminder is written to stderr, never stdout. */
+  readonly notifier?: NoticeSource;
   readonly versionOutput?: 'text' | 'json';
   /** First path words handed straight to `fallback`; commands may not use them. */
   readonly reservedWords?: readonly string[];

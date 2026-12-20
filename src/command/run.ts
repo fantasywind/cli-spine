@@ -1,6 +1,6 @@
 import { CliError, isCliError, redactText, usageError } from '../errors/index.js';
 import { createTranslator, type Translator } from '../i18n/index.js';
-import { createOutput, type Output, type OutputFormat, type OutputSpec } from '../output/index.js';
+import { createOutput, type Output, type OutputFormat, type OutputSpec, type Stream } from '../output/index.js';
 import { isCommandDefinitionError } from './errors.js';
 import { envGlobals, resolveGlobals, type BuiltinFlag, type GlobalFlag } from './globals.js';
 import { renderCommandHelp, renderGroupHelp, renderRootHelp, type HelpEnv } from './help.js';
@@ -16,7 +16,7 @@ import {
 import { withGroupAliases } from './define.js';
 import { invokeCommand } from './pipeline.js';
 import { createRegistry, type RegistryEntry } from './registry.js';
-import type { CommandInput, CommandSource, LoadContext, RunCliOptions } from './types.js';
+import type { CommandInput, CommandSource, LoadContext, NoticeSource, RunCliOptions } from './types.js';
 
 /** Built-in flags that do not belong where only help is printed. */
 const HELP_EXCLUDED: readonly BuiltinFlag[] = ['yes', 'version'];
@@ -42,6 +42,16 @@ const helpColumns = (stream: 'stdout' | 'stderr'): number | undefined => {
 };
 
 const isFormat = (value: unknown): value is OutputFormat => value === 'table' || value === 'json';
+
+/** An update reminder goes to stderr only, and nothing it does can change the exit code. */
+const showNotice = (notifier: NoticeSource | undefined, stderr: Stream): void => {
+  try {
+    const notice = notifier?.pendingNotice();
+    if (notice !== undefined && notice !== null && notice !== '') stderr.write(`${notice}\n`);
+  } catch {
+    // A reminder is a courtesy; it never fails the command.
+  }
+};
 
 /**
  * Run a CLI: find the command, parse, run it through middleware, validate,
@@ -69,6 +79,7 @@ export const runCli = async <Ctx, Env = undefined>(
     : [options.sources as CommandSource<Ctx, Env>];
   let known: Readonly<Record<string, unknown>> = {};
   let format: OutputFormat | undefined;
+  let commandRan = false;
 
   try {
     const globals: readonly GlobalFlag[] = resolveGlobals(options.globalFlags ?? [], t);
@@ -243,6 +254,7 @@ export const runCli = async <Ctx, Env = undefined>(
     const out = outputFor(allGlobals, format);
     const command = match.command;
 
+    commandRan = true;
     const ctx = await options.createContext(allGlobals, parsed.input, command);
     const label = `${namespace.name} ${command.path.join(' ')}`;
     const confirmFirst = async (input: CommandInput): Promise<void> => {
@@ -275,5 +287,7 @@ export const runCli = async <Ctx, Env = undefined>(
       io.stderr.write(`${redactText(error.stack)}\n`);
     }
     return outputFor(known, format ?? specFor(known).defaultFormat).error(error, options.errorMap);
+  } finally {
+    if (commandRan) showNotice(options.notifier, io.stderr);
   }
 };

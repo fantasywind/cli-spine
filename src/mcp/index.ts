@@ -2,7 +2,13 @@ import type { Readable, Writable } from 'node:stream';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import { FORBIDDEN_KEYS } from '../command/rules.js';
-import { invokeCommand, type CommandDefinition, type CommandInput, type Middleware } from '../command/index.js';
+import {
+  invokeCommand,
+  type CommandDefinition,
+  type CommandInput,
+  type Middleware,
+  type NoticeSource,
+} from '../command/index.js';
 import { CliError, resolveError, type ResolvedErrorMap } from '../errors/index.js';
 import { createMessages, createTranslator, type Messages, type Translator } from '../i18n/index.js';
 import type { Namespace } from '../namespace/index.js';
@@ -20,6 +26,13 @@ export interface CreateMcpServerOptions<Ctx> {
   readonly toolName?: (command: CommandDefinition<Ctx>) => string;
   /** Default: the summary, then the description. */
   readonly toolDescription?: (command: CommandDefinition<Ctx>) => string;
+  /**
+   * An update reminder, appended as the last text of a tool result when one is
+   * pending (the notifier decides how often, so once per interval at most).
+   * stderr is not used: the terminal check is skipped, the other disabling
+   * conditions still apply.
+   */
+  readonly notifier?: NoticeSource;
 }
 
 export const defaultToolName = <Ctx>(namespace: Namespace, command: CommandDefinition<Ctx>): string =>
@@ -89,6 +102,16 @@ export const createMcpServer = async <Ctx>(options: CreateMcpServerOptions<Ctx>)
   }));
   const byName = new Map(tools.map((tool) => [tool.name, tool.command]));
 
+  const withNotice = (result: CallToolResult): CallToolResult => {
+    try {
+      const notice = options.notifier?.pendingNotice({ requireTty: false });
+      if (notice === undefined || notice === null || notice === '') return result;
+      return { ...result, content: [...result.content, { type: 'text' as const, text: notice }] };
+    } catch {
+      return result;
+    }
+  };
+
   const call = async (command: CommandDefinition<Ctx>, input: CommandInput): Promise<CallToolResult> => {
     try {
       const ctx = await options.createContext(input, command);
@@ -126,7 +149,7 @@ export const createMcpServer = async <Ctx>(options: CreateMcpServerOptions<Ctx>)
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const command = byName.get(request.params.name);
     if (command === undefined) throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${request.params.name}`);
-    return call(command, withoutForbiddenKeys(request.params.arguments ?? {}));
+    return withNotice(await call(command, withoutForbiddenKeys(request.params.arguments ?? {})));
   });
   return server;
 };

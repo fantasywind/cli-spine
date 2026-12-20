@@ -135,6 +135,16 @@
         "default": "./dist/cjs/mcp/index.js"
       }
     },
+    "./update": {
+      "import": {
+        "types": "./dist/esm/update/index.d.ts",
+        "default": "./dist/esm/update/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/update/index.d.ts",
+        "default": "./dist/cjs/update/index.js"
+      }
+    },
     "./testing": {
       "import": {
         "types": "./dist/esm/testing/index.d.ts",
@@ -175,6 +185,9 @@
       ],
       "mcp": [
         "./dist/cjs/mcp/index.d.ts"
+      ],
+      "update": [
+        "./dist/cjs/update/index.d.ts"
       ],
       "testing": [
         "./dist/cjs/testing/index.d.ts"

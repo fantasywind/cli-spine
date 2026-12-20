@@ -783,3 +783,42 @@ describe('help layout', () => {
     expect(() => defineGroup({ path: ['a'], summary: 'x', aliases: [['b c']] })).toThrow(CommandDefinitionError);
   });
 });
+
+describe('update reminders', () => {
+  const notifier = (notice: string | null): { pendingNotice: () => string | null; calls: number[] } => {
+    const calls: number[] = [];
+    return { calls, pendingNotice: () => (calls.push(1), notice) };
+  };
+
+  it('writes the reminder to stderr after a command, never to stdout', async () => {
+    const source = notifier('kusa 2.0.0 is available');
+    const ok = await run(['status', '-o', 'json'], { notifier: source });
+    expect(ok.err).toBe('needs confirmation\nkusa 2.0.0 is available\n');
+    expect(ok.out).not.toContain('kusa 2.0.0');
+    const failed = await run(['doc', 'show', '-o', 'json'], { notifier: notifier('NOTICE') });
+    expect(failed.code).toBe(2);
+    expect(failed.err.endsWith('NOTICE\n')).toBe(true);
+    expect(failed.out).toBe('');
+  });
+
+  it('stays quiet for help, version and unknown commands, and when nothing is pending', async () => {
+    const source = notifier('NOTICE');
+    await run([], { notifier: source });
+    await run(['doc', '-h'], { notifier: source });
+    await run(['--version'], { notifier: source });
+    await run(['nope'], { notifier: source });
+    expect(source.calls).toEqual([]);
+    expect((await run(['status'], { notifier: notifier(null) })).err).toBe('needs confirmation\n');
+  });
+
+  it('never changes the exit code, even when the notifier throws', async () => {
+    const result = await run(['status', '-o', 'json'], {
+      notifier: {
+        pendingNotice: () => {
+          throw new Error('boom');
+        },
+      },
+    });
+    expect([result.code, result.err]).toEqual([3, 'needs confirmation\n']);
+  });
+});
