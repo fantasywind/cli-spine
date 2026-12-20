@@ -1,6 +1,6 @@
 {
   "name": "cli-spine",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Shared core for TypeScript CLIs: atomic private files, cross-process locks, credential refresh, command registry, help, tables, MCP stdio and loopback OAuth login.",
   "license": "MIT",
   "author": "fantasywind",
