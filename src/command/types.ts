@@ -1,7 +1,7 @@
 import type { ResolvedErrorMap } from '../errors/index.js';
 import type { Messages } from '../i18n/index.js';
 import type { Namespace, ProcessEnv } from '../namespace/index.js';
-import type { OutputSpec, Stream } from '../output/index.js';
+import type { ErrorRenderer, OutputFormat, OutputSpec, Stream } from '../output/index.js';
 
 export type FieldType = 'string' | 'number' | 'integer' | 'boolean' | 'string[]' | 'json';
 
@@ -83,6 +83,8 @@ export interface CommandOutcome {
   readonly notes?: readonly string[];
   /** Non-zero but still a result, not an error (a confirmation handshake, say). */
   readonly exitCode?: number;
+  /** Print no result to stdout (`notes` still go to stderr). MCP: the data is left out; summary and notes stay. */
+  readonly silent?: boolean;
 }
 
 /** A usage example shown on the command's help page. */
@@ -245,7 +247,18 @@ export interface RunCliOptions<Ctx, Env = undefined> {
   readonly groups?: readonly CommandGroup[];
   /** After a command ran (even when it failed), a pending reminder is written to stderr, never stdout. */
   readonly notifier?: NoticeSource;
-  readonly versionOutput?: 'text' | 'json';
+  /** `'json'` prints `{"name","version"}`; a function returns the whole line (a newline is added when missing). */
+  readonly versionOutput?: 'text' | 'json' | ((info: { readonly name: string; readonly version: string }) => string);
+  /**
+   * Extra names for `--output` / `--format`, each mapped to a format, or to a
+   * function that picks one (`stdoutIsTTY`). `table` and `json` always work.
+   * The command sees the mapped format in `globals.output`.
+   */
+  readonly outputModes?: Readonly<
+    Record<string, OutputFormat | ((env: { readonly stdoutIsTTY: boolean }) => OutputFormat)>
+  >;
+  /** Custom error text on stderr, for table and json alike; return null to use the default. */
+  readonly renderError?: ErrorRenderer;
   /** First path words handed straight to `fallback`; commands may not use them. */
   readonly reservedWords?: readonly string[];
   /** Called with the raw argv for reserved words and when no command matches; return null to let the core report it. */

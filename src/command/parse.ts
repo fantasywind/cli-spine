@@ -35,7 +35,7 @@ export interface ParsedTokens {
 /** `strict`: unknown flags fail; `strip`: unknown tokens pass through; `scan`: like strip, and bad values pass through too. */
 export type ParseMode = 'strict' | 'strip' | 'scan';
 
-const OUTPUTS: readonly string[] = ['table', 'json'];
+export const BUILTIN_OUTPUTS: readonly string[] = ['table', 'json'];
 
 /** Own data property, so a key like `__proto__` can never reach the prototype. */
 const put = (target: Record<string, unknown>, key: string, value: unknown): void => {
@@ -154,6 +154,8 @@ export interface ParseTokensOptions {
   /** The command's path, for messages. */
   readonly command: string;
   readonly translator: Translator;
+  /** Extra accepted values of `--output`, besides table and json. */
+  readonly outputNames?: readonly string[];
 }
 
 /** Read flags out of `tokens` into the field input, the global values and the built-in switches. */
@@ -229,8 +231,21 @@ export const parseTokens = (tokens: readonly string[], options: ParseTokensOptio
               ? true
               : convert('boolean', raw, slot.name, t)
           : convert(slot.type, raw ?? '', slot.name, t);
-      if (slot.sink.kind === 'global' && slot.sink.key === 'output' && !OUTPUTS.includes(value as string)) {
-        throw usageError(t.t('usage.invalidOutput', { value: String(value) }));
+      if (
+        slot.sink.kind === 'global' &&
+        slot.sink.key === 'output' &&
+        !BUILTIN_OUTPUTS.includes(value as string) &&
+        !(options.outputNames ?? []).includes(value as string)
+      ) {
+        const extra = options.outputNames ?? [];
+        throw usageError(
+          extra.length === 0
+            ? t.t('usage.invalidOutput', { value: String(value) })
+            : t.t('usage.invalidOutputModes', {
+                value: String(value),
+                choices: [...BUILTIN_OUTPUTS, ...extra].join(t.t('help.listSeparator')),
+              }),
+        );
       }
       if (slot.sink.kind === 'builtin') builtin[slot.sink.key as 'help' | 'version' | 'yes'] = value === true;
       else if (slot.sink.kind === 'global') put(globals, slot.sink.key, value);
@@ -260,7 +275,11 @@ export const parseTokens = (tokens: readonly string[], options: ParseTokensOptio
 export const checkVersionTokens = <Ctx>(
   command: CommandDefinition<Ctx>,
   tokens: readonly string[],
-  options: { readonly globals: readonly GlobalFlag[]; readonly translator: Translator },
+  options: {
+    readonly globals: readonly GlobalFlag[];
+    readonly translator: Translator;
+    readonly outputNames?: readonly string[];
+  },
 ): void => {
   const { translator: t } = options;
   const custom = command.parseInput !== undefined;
@@ -272,6 +291,7 @@ export const checkVersionTokens = <Ctx>(
     mode: custom ? 'strip' : 'strict',
     command: command.path.join(' '),
     translator: t,
+    ...(options.outputNames === undefined ? {} : { outputNames: options.outputNames }),
   });
   const extra = (args: readonly string[]): never => {
     throw usageError(t.t('usage.extraArguments', { args: args.join(' ') }));
@@ -295,6 +315,7 @@ export interface ParseOptions {
   readonly globals: readonly GlobalFlag[];
   readonly translator: Translator;
   readonly io: ParseIo;
+  readonly outputNames?: readonly string[];
 }
 
 export interface ParsedArgs {
@@ -354,6 +375,7 @@ export const parseArgs = async <Ctx>(
     mode: custom ? 'strip' : 'strict',
     command: label,
     translator: options.translator,
+    ...(options.outputNames === undefined ? {} : { outputNames: options.outputNames }),
   });
   const asked = parsed.builtin.help || parsed.builtin.version;
   const input: Readonly<Record<string, unknown>> =
