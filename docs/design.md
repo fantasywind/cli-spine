@@ -391,7 +391,7 @@ runCli<Ctx, Env = undefined>(argv: readonly string[], options: {
   processEnv?: ProcessEnv;                          // 預設 process.env
   middleware?: readonly Middleware<Ctx>[];
   help?: { header?: string; commandLines?: (cmd) => readonly string[]; footer?: string };
-  versionOutput?: 'text' | 'json';
+  versionOutput?: 'text' | 'json' | ((info: { name: string; version: string }) => string);
   reservedWords?: readonly string[];                // 指令不得以這些詞開頭；交給 fallback
   fallback?: (rawArgv: readonly string[]) => Promise<number | null>;
   suggest?: boolean;                                // 未知指令給「你是不是要」建議（預設 true）
