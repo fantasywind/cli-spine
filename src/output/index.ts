@@ -1,4 +1,4 @@
-import { resolveError, type ResolvedErrorMap } from '../errors/index.js';
+import { resolveError, type ResolvedError, type ResolvedErrorMap } from '../errors/index.js';
 import type { Translator } from '../i18n/index.js';
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
@@ -217,15 +217,20 @@ export const DEFAULT_OUTPUT_SPEC: OutputSpec = {
   errorFormat: 'auto',
 };
 
+/** Replaces the default error text; return null to keep the default for this error. */
+export type ErrorRenderer = (error: ResolvedError, format: OutputFormat) => string | null;
+
 export interface Printable {
   readonly data: unknown;
   readonly text?: string;
+  /** Print nothing to stdout (notes still go to stderr). */
+  readonly silent?: boolean;
   readonly notes?: readonly string[];
 }
 
 export interface Output {
   readonly format: OutputFormat;
-  /** The result: JSON in json format, else `text` (falling back to JSON). Always stdout. */
+  /** The result: JSON in json format, else `text` (falling back to JSON). Always stdout; nothing when `silent`. */
   result(outcome: Printable): void;
   /** A line for people: progress, hints. Always stderr. */
   note(text: string): void;
@@ -240,6 +245,7 @@ export const createOutput = (
   spec: OutputSpec,
   format: OutputFormat,
   translator: Translator,
+  renderError?: ErrorRenderer,
 ): Output => {
   const indent =
     spec.jsonIndent === 'always' || (spec.jsonIndent === 'tty' && streams.stdout.isTTY === true) ? 2 : undefined;
@@ -252,6 +258,7 @@ export const createOutput = (
     format,
     result: (outcome) => {
       outcome.notes?.forEach(note);
+      if (outcome.silent === true) return;
       if (format === 'json' || outcome.text === undefined) streams.stdout.write(json(outcome.data));
       else streams.stdout.write(line(outcome.text));
     },
@@ -262,6 +269,11 @@ export const createOutput = (
     },
     error: (error, map) => {
       const resolved = resolveError(error, map);
+      const custom = renderError?.(resolved, format) ?? null;
+      if (custom !== null) {
+        streams.stderr.write(line(custom));
+        return resolved.exitCode;
+      }
       const asJson = spec.errorFormat === 'json' || (spec.errorFormat === 'auto' && format === 'json');
       if (asJson) {
         const body = {

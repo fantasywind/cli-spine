@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+Five opt-in additions for tools that migrate onto `runCli` and `createMcpServer`. Without them, behaviour is the same as 0.2.0.
+
+Added:
+
+- **`cli-spine/command`**: `CommandOutcome.silent` prints no result to stdout (notes still go to stderr, the exit code still applies). `RunCliOptions.renderError(error, format)` replaces the error text on stderr, in table and json formats; `null` keeps the default. `RunCliOptions.outputModes` adds names to `--output` / `--format` that map to `table`, `json` or a function of `{ stdoutIsTTY }`; the error for a bad value lists them (message `usage.invalidOutputModes`). `versionOutput` also takes a function `({ name, version }) => string`.
+- **`cli-spine/mcp`**: `instructions` is sent in the initialize response; `serverName` sets the server name apart from `namespace.clientName`. A `silent` outcome returns only its summary and notes (no data text, no `structuredContent`).
+- **`cli-spine`**: `ErrorRenderer` type; `Printable.silent`; `createOutput` takes an optional `renderError` as a fifth argument.
+
 ## 0.2.0
 
 Help in the style of the `cf` CLI, and an update reminder. v0.1.0 programs still compile and run; the help text changes (see Changed).

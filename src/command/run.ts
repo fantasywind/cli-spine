@@ -1,11 +1,12 @@
 import { CliError, isCliError, redactText, usageError } from '../errors/index.js';
 import { createTranslator, type Translator } from '../i18n/index.js';
 import { createOutput, type Output, type OutputFormat, type OutputSpec, type Stream } from '../output/index.js';
-import { isCommandDefinitionError } from './errors.js';
+import { CommandDefinitionError, isCommandDefinitionError } from './errors.js';
 import { envGlobals, resolveGlobals, type BuiltinFlag, type GlobalFlag } from './globals.js';
 import { renderCommandHelp, renderGroupHelp, renderRootHelp, type HelpEnv } from './help.js';
 import {
   allGlobalSlots,
+  BUILTIN_OUTPUTS,
   checkVersionTokens,
   commandSlots,
   parseArgs,
@@ -73,7 +74,22 @@ export const runCli = async <Ctx, Env = undefined>(
   const specFor = (globals: Readonly<Record<string, unknown>>): OutputSpec =>
     typeof options.output === 'function' ? options.output(globals) : options.output;
   const outputFor = (globals: Readonly<Record<string, unknown>>, format: OutputFormat): Output =>
-    createOutput(io, specFor(globals), format, t);
+    createOutput(io, specFor(globals), format, t, options.renderError);
+  const modes = options.outputModes ?? {};
+  const outputNames = Object.keys(modes);
+  outputNames.forEach((name) => {
+    if (BUILTIN_OUTPUTS.includes(name) || name === '')
+      throw new CommandDefinitionError(`outputModes cannot redefine "${name}".`);
+  });
+  const nameOpt = outputNames.length === 0 ? {} : { outputNames };
+  /** Maps a custom `--output` name to its format; table and json (and anything else) pass through. */
+  const resolveMode = (globals: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> => {
+    const raw = globals['output'];
+    if (typeof raw !== 'string' || !Object.hasOwn(modes, raw)) return globals;
+    const mode = modes[raw];
+    const resolved = typeof mode === 'function' ? mode({ stdoutIsTTY: io.stdout.isTTY === true }) : mode;
+    return { ...globals, output: resolved };
+  };
   const sources: readonly CommandSource<Ctx, Env>[] = Array.isArray(options.sources)
     ? options.sources
     : [options.sources as CommandSource<Ctx, Env>];
@@ -83,8 +99,8 @@ export const runCli = async <Ctx, Env = undefined>(
 
   try {
     const globals: readonly GlobalFlag[] = resolveGlobals(options.globalFlags ?? [], t);
-    const scan = parseTokens(argv, { slots: scanSlots(globals), mode: 'scan', command: '', translator: t });
-    const toolGlobals = { ...envGlobals(globals, processEnv), ...scan.globals };
+    const scan = parseTokens(argv, { slots: scanSlots(globals), mode: 'scan', command: '', translator: t, ...nameOpt });
+    const toolGlobals = { ...envGlobals(globals, processEnv), ...resolveMode(scan.globals) };
     known = toolGlobals;
     const words = leadingWords(scan.rest);
     const first = words[0]?.token;
@@ -96,9 +112,15 @@ export const runCli = async <Ctx, Env = undefined>(
       return options.fallback(argv);
     };
     const printVersion = (): number => {
-      io.stdout.write(
-        `${options.versionOutput === 'json' ? JSON.stringify({ name: namespace.name, version: options.version }) : `${namespace.name} ${options.version}`}\n`,
-      );
+      const info = { name: namespace.name, version: options.version };
+      const mode = options.versionOutput;
+      const text =
+        typeof mode === 'function'
+          ? mode(info)
+          : mode === 'json'
+            ? JSON.stringify(info)
+            : `${info.name} ${info.version}`;
+      io.stdout.write(text.endsWith('\n') ? text : `${text}\n`);
       return 0;
     };
     /**
@@ -114,7 +136,7 @@ export const runCli = async <Ctx, Env = undefined>(
       if (forgiving) return;
       const left = parseTokens(
         argv.filter((_, index) => !pathIndexes.has(index)),
-        { slots: allGlobalSlots(globals, exclude), mode: 'strict', command: '', translator: t },
+        { slots: allGlobalSlots(globals, exclude), mode: 'strict', command: '', translator: t, ...nameOpt },
       );
       const args = [...(left.separator ? ['--'] : []), ...left.positionals];
       if (args.length > 0) throw usageError(t.t('usage.extraArguments', { args: args.join(' ') }));
@@ -125,8 +147,14 @@ export const runCli = async <Ctx, Env = undefined>(
       if (code !== null) return code;
     }
 
-    const lenient = parseTokens(argv, { slots: allGlobalSlots(globals), mode: 'scan', command: '', translator: t });
-    const lenientFormat = lenient.globals['output'];
+    const lenient = parseTokens(argv, {
+      slots: allGlobalSlots(globals),
+      mode: 'scan',
+      command: '',
+      translator: t,
+      ...nameOpt,
+    });
+    const lenientFormat = resolveMode(lenient.globals)['output'];
     format = isFormat(lenientFormat) ? lenientFormat : undefined;
     const defaultFormat = (): OutputFormat => format ?? specFor(known).defaultFormat;
 
@@ -213,11 +241,12 @@ export const runCli = async <Ctx, Env = undefined>(
       mode: 'scan',
       command: match.command.path.join(' '),
       translator: t,
+      ...nameOpt,
     });
     // Output flags as this command reads them, not the first pass's: the
     // command may shadow `--output` or own a `--format` field.
-    known = { ...envGlobals(globals, processEnv), ...early.globals };
-    const earlyFormat = early.globals['output'];
+    known = { ...envGlobals(globals, processEnv), ...resolveMode(early.globals) };
+    const earlyFormat = resolveMode(early.globals)['output'];
     format = isFormat(earlyFormat) ? earlyFormat : undefined;
     if (helpWord || early.builtin.help) {
       // `help <command> …` is not an explicit --help: it is held to the rules
@@ -231,6 +260,7 @@ export const runCli = async <Ctx, Env = undefined>(
     const parseOptions = {
       globals,
       translator: t,
+      ...nameOpt,
       io: {
         processEnv,
         readStdin:
@@ -242,14 +272,15 @@ export const runCli = async <Ctx, Env = undefined>(
     };
     // --version still holds the rest of the line to the command's rules.
     if (early.builtin.version) {
-      checkVersionTokens(match.command, tokens, { globals, translator: t });
+      checkVersionTokens(match.command, tokens, { globals, translator: t, ...nameOpt });
     }
     const parsed = await parseArgs(match.command, tokens, parseOptions);
     if (early.builtin.version) return printVersion();
     // Not the first pass's values: a flag the command shadows belongs to the command.
-    const allGlobals = { ...envGlobals(globals, processEnv), ...parsed.globals };
+    const parsedGlobals = resolveMode(parsed.globals);
+    const allGlobals = { ...envGlobals(globals, processEnv), ...parsedGlobals };
     known = allGlobals;
-    const parsedFormat = parsed.globals['output'];
+    const parsedFormat = parsedGlobals['output'];
     format = isFormat(parsedFormat) ? parsedFormat : specFor(allGlobals).defaultFormat;
     const out = outputFor(allGlobals, format);
     const command = match.command;

@@ -33,6 +33,10 @@ export interface CreateMcpServerOptions<Ctx> {
    * conditions still apply.
    */
   readonly notifier?: NoticeSource;
+  /** Sent to clients in the initialize response, as guidance on how to use the tools. */
+  readonly instructions?: string;
+  /** The server name clients see. Default: `namespace.clientName` (which is also the OAuth client name). */
+  readonly serverName?: string;
 }
 
 export const defaultToolName = <Ctx>(namespace: Namespace, command: CommandDefinition<Ctx>): string =>
@@ -123,12 +127,14 @@ export const createMcpServer = async <Ctx>(options: CreateMcpServerOptions<Ctx>)
         translator,
         ...(options.middleware === undefined ? {} : { middleware: options.middleware }),
       });
+      const lead = [
+        ...(outcome.summary === undefined ? [] : [{ type: 'text' as const, text: outcome.summary }]),
+        ...(outcome.notes ?? []).map((note) => ({ type: 'text' as const, text: note })),
+      ];
+      // A silent outcome has no result: only its summary and notes are sent.
+      if (outcome.silent === true) return { content: lead };
       return {
-        content: [
-          ...(outcome.summary === undefined ? [] : [{ type: 'text' as const, text: outcome.summary }]),
-          ...(outcome.notes ?? []).map((note) => ({ type: 'text' as const, text: note })),
-          { type: 'text' as const, text: JSON.stringify(outcome.data ?? null) ?? 'null' },
-        ],
+        content: [...lead, { type: 'text' as const, text: JSON.stringify(outcome.data ?? null) ?? 'null' }],
         structuredContent: asObject(outcome.data),
       };
     } catch (error) {
@@ -142,8 +148,11 @@ export const createMcpServer = async <Ctx>(options: CreateMcpServerOptions<Ctx>)
   };
 
   const server = new sdk.McpLowLevelServer(
-    { name: options.namespace.clientName, version: options.version },
-    { capabilities: { tools: {} } },
+    { name: options.serverName ?? options.namespace.clientName, version: options.version },
+    {
+      capabilities: { tools: {} },
+      ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
+    },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...list] }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {

@@ -280,6 +280,49 @@ describe('createMcpServer over InMemoryTransport', () => {
   });
 });
 
+describe('silent outcomes, instructions and server name', () => {
+  const quiet = defineCommand<Ctx>({
+    path: ['quiet'],
+    summary: 'Prints nothing',
+    args: fromJsonSchema({ type: 'object', properties: {} }),
+    mcp: true,
+    execute: async () => ({ data: { hidden: true }, silent: true, summary: 'done', notes: ['n'] }),
+  });
+
+  it('leaves the data out of a silent result and keeps summary and notes', async () => {
+    const client = await connect(base({ commands: [quiet] }));
+    const result = await client.callTool({ name: 'acme_quiet', arguments: {} });
+    expect(textOf(result)).toEqual(['done', 'n']);
+    expect(result.structuredContent).toBeUndefined();
+    expect(result.isError).toBeFalsy();
+    await client.close();
+  });
+
+  it('returns empty content for a silent result with nothing else to say', async () => {
+    const bare = defineCommand<Ctx>({
+      path: ['bare'],
+      summary: 'Bare',
+      args: fromJsonSchema({ type: 'object', properties: {} }),
+      mcp: true,
+      execute: async () => ({ data: 1, silent: true }),
+    });
+    const client = await connect(base({ commands: [bare] }));
+    expect((await client.callTool({ name: 'acme_bare', arguments: {} })).content).toEqual([]);
+    await client.close();
+  });
+
+  it('sends instructions and a separate server name; defaults to the client name', async () => {
+    const custom = await connect(base({ instructions: 'Use acme wisely.', serverName: 'acme-mcp' }));
+    expect(custom.getInstructions()).toBe('Use acme wisely.');
+    expect(custom.getServerVersion()).toMatchObject({ name: 'acme-mcp', version: '9.9.9' });
+    const plain = await connect(base());
+    expect(plain.getInstructions()).toBeUndefined();
+    expect(plain.getServerVersion()?.name).toBe(namespace.clientName);
+    await custom.close();
+    await plain.close();
+  });
+});
+
 describe('MCP_UNAVAILABLE', () => {
   afterEach(() => {
     vi.doUnmock('@modelcontextprotocol/sdk/server/index.js');
