@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+Changed:
+
+- Help uses the whole terminal width; it was cut at 100 columns. The notes at the right edge (`[string]`, `[default x]`) still line up at column 100, and further right only when a row needs it. `pageWidth` and `help.width` have no upper limit any more. The width without a terminal is still 80.
+
 ## 0.3.0
 
 Five opt-in additions for tools that migrate onto `runCli` and `createMcpServer`. Without them, behaviour is the same as 0.2.0.

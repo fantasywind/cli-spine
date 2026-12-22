@@ -206,7 +206,7 @@ export interface HelpOptions<Ctx> {
   readonly commandLines?: (command: CommandDefinition<Ctx>) => readonly string[];
   /** Last lines of every help page (the root and group pages default to a hint about `--help`). */
   readonly footer?: string;
-  /** Page width in columns; default is the terminal's (80 when not a terminal), at most 100. */
+  /** Page width in columns; default is the terminal's (80 when not a terminal). */
   readonly width?: number;
 }
 
